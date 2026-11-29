@@ -51,6 +51,11 @@ fins:
     cant_angle:   1.2       # kąt zaklinowania płetw [deg]
     thickness:    0.002     # grubość płetwy [m]
     profile:      hex       # hex | naca | wedge
+    # Obrot zestawu wokol osi [deg] — ZMIENNA PROJEKTOWA. 0 = panele w linii ze
+    # sterem (uklad '+', maksymalna interferencja wirow steru na ogonie),
+    # 45 = ogon miedzy panelami steru (uklad 'X'). Po zmianie przelicz DATCOM
+    # (force_rerun=True) — cache aero nie wykrywa zmian konfiguracji.
+    roll_offset:  0.0
 
 # ---- Powierzchnie sterowe -------------------------------------------- #
 # Canardy — sterowanie aerodynamiczne. Generator DATCOM zamienia je na
