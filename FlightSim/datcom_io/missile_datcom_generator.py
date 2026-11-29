@@ -91,6 +91,69 @@ def _effective_fin_sets(cfg: RocketConfig, include_controls: bool = True):
     return items, ctrl_indices
 
 
+
+# Odstep miedzy zestawami pletw — wymaganie modelu wirow DATCOM.
+# Podrecznik Missile DATCOM-97, rozdz. o $FINSETn: model zaklada, ze wiry z
+# zestawu przedniego sa "fully rolled up when they pass the control points of
+# the next downstream set of fins", co w rzeczywistosci zachodzi dopiero po
+# "at least four semispans downstream". Przy mniejszym odstepie "the vortex
+# filament model may introduce too much vorticity" — a "No error message is
+# written". Dlatego sprawdzamy to sami.
+MIN_SPACING_SEMISPANS = 4.0
+_SPACING_WARNED: set = set()
+
+
+def fin_set_spacing(cfg: RocketConfig, include_controls: bool = True) -> list[dict]:
+    """
+    Odstepy miedzy kolejnymi zestawami pletw (od nosa do ogona).
+
+    Dla kazdej pary (przedni, tylny):
+      semispan  = promien kadluba + rozpietosc panelu przedniego [m]
+                  (polrozpietosc mierzona od osi, jak SSPAN w decku),
+      gap       = krawedz natarcia nasady tylnego - NAJDALSZA krawedz splywu
+                  przedniego (nasada albo koncowka przy skosie) [m],
+      n_semispans = gap / semispan,
+      ok        = n_semispans >= MIN_SPACING_SEMISPANS i brak nakladania.
+    """
+    sets, _ = _effective_fin_sets(cfg, include_controls=include_controls)
+    r = cfg.body.diameter / 2.0
+    out = []
+    for (fwd, _c1), (aft, _c2) in zip(sets[:-1], sets[1:]):
+        te_root = fwd.position + fwd.root_chord
+        xle_tip = fwd.position + fwd.span * math.tan(math.radians(getattr(fwd, "sweep_le", 0.0)))
+        te_tip = xle_tip + fwd.tip_chord
+        te = max(te_root, te_tip)
+        semispan = r + fwd.span
+        gap = float(aft.position) - te
+        n = gap / semispan if semispan > 0 else float("inf")
+        out.append(dict(fwd=fwd.name, aft=aft.name, gap=gap, semispan=semispan,
+                        n_semispans=n, overlap=gap <= 0.0,
+                        ok=(gap > 0.0 and n >= MIN_SPACING_SEMISPANS)))
+    return out
+
+
+def _warn_fin_spacing(cfg: RocketConfig, include_controls: bool) -> None:
+    """Glosne ostrzezenie (raz na konfiguracje i pare) — DATCOM go nie da."""
+    for sp in fin_set_spacing(cfg, include_controls):
+        if sp["ok"]:
+            continue
+        key = (cfg.name, sp["fwd"], sp["aft"], round(sp["gap"], 4))
+        if key in _SPACING_WARNED:
+            continue
+        _SPACING_WARNED.add(key)
+        if sp["overlap"]:
+            print(f"[MissileDatcom] BLAD GEOMETRII {cfg.name}: zestawy '{sp['fwd']}' i "
+                  f"'{sp['aft']}' NAKLADAJA SIE (odstep {sp['gap']:.3f} m) — podrecznik: "
+                  f"'fin sets must never have their planforms overlap'.")
+        else:
+            print(f"[MissileDatcom] OSTRZEZENIE {cfg.name}: odstep '{sp['fwd']}' -> "
+                  f"'{sp['aft']}' = {sp['gap']:.3f} m = {sp['n_semispans']:.1f} "
+                  f"polrozpietosci (< {MIN_SPACING_SEMISPANS:.0f}). Model wirow DATCOM "
+                  f"moze ZAWYZAC interferencje zestawu przedniego na tylnym "
+                  f"(podrecznik: 'too much vorticity', bez komunikatu bledu). "
+                  f"Uklad w linii jest najgorszy — rozwaz roll_offset zestawu pasywnego.")
+
+
 def generate_missile_datcom_input(
     cfg: RocketConfig,
     output_path: str | Path,
@@ -252,6 +315,7 @@ def generate_missile_datcom_input(
     if not body_only:
         deflect_lines = []
         eff_sets, ctrl_indices = _effective_fin_sets(cfg, include_controls=include_controls)
+        _warn_fin_spacing(cfg, include_controls)
 
         for i, (fin, _is_ctrl) in enumerate(eff_sets, start=1):
             # XLE — pozycja krawędzi natarcia
@@ -265,9 +329,12 @@ def generate_missile_datcom_input(
             sspan_root = r
             sspan_tip  = r + fin.span
     
-            # PHIF — kąty obrotu paneli
+            # PHIF — kąty obrotu paneli (+ obrot zestawu roll_offset, zmienna
+            # projektowa z konfiguracji). Normalizujemy do [0, 360) i sortujemy
+            # rosnaco, jak w przykladach podrecznika (np. PHIF=45.,135.,225.,315.).
             npanel = int(fin.count)
-            phif   = [360.0 / npanel * j for j in range(npanel)]
+            off    = float(getattr(fin, "roll_offset", 0.0))
+            phif   = sorted(((off + 360.0 / npanel * j) % 360.0) for j in range(npanel))
             phif_str = ",".join(f"{p:.1f}" for p in phif)
     
             # Grubość profilu

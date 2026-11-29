@@ -41,6 +41,11 @@ fins:
     cant_angle:   0.0
     thickness:    0.002
     profile:      hex
+    # Obrot zestawu wokol osi [deg] — ZMIENNA PROJEKTOWA. 0 = panele w linii ze
+    # sterem (uklad '+', maksymalna interferencja wirow steru na ogonie),
+    # 45 = ogon miedzy panelami steru (uklad 'X'). Po zmianie przelicz DATCOM
+    # (force_rerun=True) — cache aero nie wykrywa zmian konfiguracji.
+    roll_offset:  0.0
 
 # ---- Powierzchnie sterowe: ruchome skrzydla w okolicy xcg ------------- #
 # Duza rozpietosc/cieciwa, polozone ~przy srodku ciezkosci (0.71 m).

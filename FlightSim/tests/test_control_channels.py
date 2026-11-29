@@ -70,8 +70,18 @@ def load_table():
         [d / "datcom_ctrl.out"] if (d / "datcom_ctrl.out").exists() else [])
     if outs:
         from control.datcom_control import build_control_derivatives
-        return build_control_derivatives(outs, sweep_deg=SWEEP,
-                                         linear_range_deg=6.0, verbose=False), True
+        tab = build_control_derivatives(outs, sweep_deg=SWEEP,
+                                        linear_range_deg=6.0, verbose=False)
+        # Stary deck (LREF = dlugosc kadluba) dalby moment sterowania ~18x za
+        # maly — AeroSurfaceEffector odrzuca taka tablice (StaleLrefError).
+        # Zamiast wywalac caly test, przechodzimy glosno na tablice syntetyczna.
+        if abs(tab.d_ref - 0.070) > 0.05 * 0.070:
+            print(f"  [UWAGA] pochodne canardow z DATCOM maja LREF={tab.d_ref} m "
+                  f"(stary deck) — uzywam tablicy SYNTETYCZNEJ.\n"
+                  f"          Przelicz: python run_control_datcom.py ctrl "
+                  f"--case rocket_70mm_canards --run")
+        else:
+            return tab, True
     a = np.deg2rad(np.array([-20., -10., 0., 10., 20.]))
     m = np.array([0.1, 0.5, 1.0, 2.0, 3.0])
     o = np.ones((len(a), len(m)))

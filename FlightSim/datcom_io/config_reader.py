@@ -62,6 +62,12 @@ class FinSet:
     thickness:  float = 0.003
     profile:    str   = "hex"
     cant_angle: float = 0.0   # kąt zaklinowania [deg]
+    # Obrot zestawu wokol osi [deg] — zmienna projektowa. Panele w DATCOM
+    # leza na PHIF = roll_offset + j*360/count (zgodnie z ruchem wskazowek
+    # zegara patrzac od tylu do przodu, 0 = gora). 0 -> uklad "+", 45 -> "X".
+    # Uzyteczne do ustawienia ogona MIEDZY panelami steru (zestawy "na
+    # przemian"), co zmniejsza interferencje wirow steru na ogonie.
+    roll_offset: float = 0.0
 
 
 @dataclass
@@ -88,6 +94,10 @@ class ControlSurface:
     # Zarezerwowane na przyszlosc — mapowanie kanalow sterowania na panele.
     # v1 uzywa standardowych wzorcow krzyzowych z control/derivatives.py.
     channel_map: Optional[dict] = None
+    # Obrot zestawu [deg]. Dla POWIERZCHNI STEROWYCH musi byc 0: wzorce
+    # kanalow (control/derivatives.py: PANEL_PATTERNS) zakladaja panele na
+    # PHIF = 0/90/180/270. Uklad "X" steru wymaga innego mieszania kanalow.
+    roll_offset: float = 0.0
 
 
 @dataclass
@@ -279,6 +289,7 @@ def load_config(yaml_path: Path) -> RocketConfig:
             thickness  = float(f.get("thickness", 0.003)),
             cant_angle = float(f.get("cant_angle", 0.0)),
             profile    = f.get("profile", "hex"),
+            roll_offset= float(f.get("roll_offset", 0.0)),
         ))
 
     # ---- Control surfaces -------------------------------------------- #
@@ -297,7 +308,15 @@ def load_config(yaml_path: Path) -> RocketConfig:
             profile    = cs.get("profile", "hex"),
             cant_angle = float(cs.get("cant_angle", 0.0)),
             channel_map= cs.get("channel_map", None),
+            roll_offset= float(cs.get("roll_offset", 0.0)),
         ))
+        if abs(control[-1].roll_offset % 360.0) > 1e-9:
+            raise ValueError(
+                f"{yaml_path.name}: control_surfaces '{control[-1].name}': "
+                f"roll_offset={control[-1].roll_offset} nieobslugiwany dla "
+                f"powierzchni sterowych — wzorce kanalow pitch/yaw/roll "
+                f"(control/derivatives.py) zakladaja panele na 0/90/180/270 deg. "
+                f"Obracaj zestaw PASYWNY (fins: roll_offset), np. ogon o 45 deg.")
 
     # ---- Actuator ------------------------------------------------------ #
     act_data = data.get("actuator", None)
