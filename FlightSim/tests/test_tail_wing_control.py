@@ -173,6 +173,100 @@ w0 = eff_tail.wrench(np.array([+5.0, 0.0, 0.0]),
 check("brak q_dyn -> zerowy wrench sterowania", abs(w0.My) < 1e-12)
 
 # ---------------------------------------------------------------------------
+# E) Prawdziwe pochodne z DATCOM (gdy sa pliki datcom_ctrl_*.out)
+# ---------------------------------------------------------------------------
+print("\nE. Prawdziwe pochodne z DATCOM (ogon / skrzydla)")
+from types import SimpleNamespace
+from control.datcom_control import build_control_derivatives
+from control.effectors import StaleLrefError
+
+SWEEP = [-10., -8., -6., -4., -2., 0., 2., 4., 6., 8., 10.]
+GEOM = SimpleNamespace(S_ref=np.pi * 0.070**2 / 4, d_ref=0.070)
+
+
+def skip(name, why):
+    global SKIP
+    SKIP += 1
+    print(f"  [SKIP] {name} — {why}")
+
+
+def real_table(case):
+    d = ROOT / "datcom_runs" / case
+    outs = [d / f"datcom_ctrl_{c}.out" for c in ("d_pitch", "d_yaw", "d_roll")]
+    if not all(o.exists() for o in outs):
+        return None
+    return build_control_derivatives(outs, sweep_deg=SWEEP,
+                                     linear_range_deg=6.0, verbose=False)
+
+
+for case, cfg, tag in (("rocket_70mm_tail_control", cfg_tail, "ogon"),
+                       ("rocket_70mm_wing_control", cfg_wing, "skrzydla")):
+    tab = real_table(case)
+    if tab is None:
+        skip(f"{tag}: pochodne DATCOM",
+             f"brak datcom_ctrl_*.out — uruchom na Windows: "
+             f"python run_control_datcom.py ctrl --case {case} --run")
+        continue
+    cs = cfg.control_surfaces[0]
+    x_ctrl = cs.position + 0.25 * cs.root_chord
+    xcg = tab.xcg_ref
+    i0 = int(np.argmin(np.abs(tab.alpha_rad)))
+
+    check(f"{tag}: LREF tablicy = srednica (nowy deck)",
+          abs(tab.d_ref - 0.070) < 0.05 * 0.070, f"(LREF={tab.d_ref})")
+    r2 = tab.fit_info.get("Cm_delta", {}).get("median_r2", 0.0)
+    check(f"{tag}: Cm_delta liniowe w sweepie (mediana R^2 > 0.99)",
+          r2 > 0.99, f"(R^2={r2:.4f})")
+
+    s_exp = expected_pitch_sign(x_ctrl, xcg)
+    cm, cn = tab.Cm_delta[i0], tab.CN_delta[i0]
+    check(f"{tag}: znak sign(Cm)=sign(CN)*{s_exp:+.0f} dla WSZYSTKICH Machow",
+          bool(np.all(np.sign(cm) == np.sign(cn) * s_exp)))
+
+    # Uklad krzyzowy: kanal yaw to obrocony kanal pitch.
+    sym_m = np.max(np.abs(tab.Cn_delta[i0] + tab.Cm_delta[i0]) / np.abs(tab.Cm_delta[i0]))
+    sym_f = np.max(np.abs(tab.CY_delta[i0] + tab.CN_delta[i0]) / np.abs(tab.CN_delta[i0]))
+    check(f"{tag}: symetria krzyzowa Cn=-Cm, CY=-CN (<2%)",
+          sym_m < 0.02 and sym_f < 0.02, f"({sym_m:.3%}, {sym_f:.3%})")
+
+    try:
+        eff = AeroSurfaceEffector.from_geometry(tab, GEOM, name=tag)
+        w = eff.wrench(np.array([5.0, 0.0, 0.0]),
+                       FlightState(t=0.0, alpha=0.0, mach=0.8, q_dyn=1.0e4, speed=270.0))
+        ok = np.sign(w.My) == np.sign(np.interp(0.8, tab.mach, cm))
+    except StaleLrefError:
+        ok = False
+    check(f"{tag}: efektor z geometrii modelu dziala, znak My zgodny z tablica", ok)
+
+    # Ramie efektywne |Cm/CN|*d (poddzwiekowo) vs ramie geometryczne.
+    sub = tab.mach <= 0.9
+    arm = float(np.median(np.abs(cm[sub] / cn[sub]))) * 0.070
+    arm_geo = abs(xcg - x_ctrl)
+    print(f"    ramie efektywne {arm:.3f} m vs geometryczne {arm_geo:.3f} m; "
+          f"Cl_delta(M0.8)={np.interp(0.8, tab.mach, tab.Cl_delta[i0]):+.2f}/rad")
+    if tag == "ogon":
+        check("ogon: ramie efektywne ~ geometryczne (+-15%) — sila dziala na ogonie",
+              abs(arm / arm_geo - 1.0) < 0.15, f"({arm:.3f} vs {arm_geo:.3f})")
+
+# Strażnik LREF na prawdziwej tablicy canardow: stary deck -> blad, nowy -> dziala.
+tab_c = real_table("rocket_70mm_canards")
+if tab_c is None:
+    skip("canardy: strażnik LREF", "brak datcom_ctrl_*.out canardow")
+else:
+    stale = abs(tab_c.d_ref - 0.070) > 0.05 * 0.070
+    try:
+        AeroSurfaceEffector.from_geometry(tab_c, GEOM)
+        raised = False
+    except StaleLrefError:
+        raised = True
+    if stale:
+        check(f"canardy: stary deck (LREF={tab_c.d_ref}) odrzucony (StaleLrefError)", raised)
+        print("    -> przelicz canardy: python run_control_datcom.py ctrl "
+              "--case rocket_70mm_canards --run")
+    else:
+        check("canardy: aktualny deck przyjety przez efektor", not raised)
+
+# ---------------------------------------------------------------------------
 print("\n" + "=" * 68)
 total = PASS + FAIL
 print(f"  Wynik: {PASS}/{total} testow zaliczonych" + (f", {SKIP} pominietych" if SKIP else ""))

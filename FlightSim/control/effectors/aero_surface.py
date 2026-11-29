@@ -32,6 +32,7 @@ Jesli ktorykolwiek nie przechodzi — poprawiamy PANEL_PATTERNS, nie znak tutaj.
 
 from __future__ import annotations
 
+import os
 from typing import Tuple
 
 import numpy as np
@@ -41,6 +42,10 @@ from ..types import ControlWrench, FlightState
 from .base import Effector
 
 CHANNELS: Tuple[str, ...] = ("d_pitch", "d_yaw", "d_roll")
+
+
+class StaleLrefError(ValueError):
+    """Tablica sterowania w innej normalizacji LREF niz model (stary deck)."""
 
 
 class AeroSurfaceEffector(Effector):
@@ -62,20 +67,18 @@ class AeroSurfaceEffector(Effector):
         moment sterowania i moment przywracajacy licza sie w dwoch roznych
         skalach i porownywanie ich nie ma sensu.
 
-        DLACZEGO TO PULAPKA: DATCOM normalizuje CM przez LREF, a generator
-        podaje mu LREF = dlugosc kadluba (1.285 m dla 70mm). Tymczasem model
-        6DOF mnozy wspolczynniki momentu przez geom.d_ref = SREDNICA (0.070 m).
-        Roznica to czynnik ~18. Domyslne wziecie table.d_ref (czyli LREF z
-        DATCOM) dawalo moment sterowania 18x wiekszy niz moment przywracajacy
-        liczony w konwencji modelu — 5 deg canardow "przewracalo" rakiete.
-        Dlatego domyslnie bierzemy geometrie modelu, a nie tablicy.
+        PULAPKA LREF (historia): DATCOM normalizuje CM przez LREF. Stary
+        generator podawal LREF = dlugosc kadluba (1.285 m dla 70mm), a model
+        6DOF mnozy wspolczynniki momentu przez SREDNICE (0.070 m) — czynnik
+        ~18. Od poprawki LREF (generator: LREF = srednica, aero.py odrzuca
+        stare tablice pasywne) obie strony bilansu sa w tej samej normalizacji.
 
-        UWAGA (osobna sprawa, poza zakresem modulu sterowania): to znaczy, ze
-        pasywna aerodynamika stosuje wspolczynniki DATCOM-a znormalizowane
-        przez 1.285 m mnozac je przez 0.070 m. Jesli to blad, dotyczy on
-        ZWALIDOWANEGO modelu pasywnego, nie sterowania — nie zmieniamy tego
-        tutaj. Modul sterowania jedynie trzyma sie TEJ SAMEJ konwencji, co
-        reszta modelu, zeby obie strony bilansu byly porownywalne.
+        Ta klasa pilnuje tego samego dla STEROWANIA: jesli d_ref, przez ktore
+        mnozymy, rozni sie od LREF, ktorym znormalizowano tablice (table.d_ref)
+        o wiecej niz 5%, rzucamy StaleLrefError — inaczej stary plik
+        datcom_ctrl_*.out po cichu dawalby moment sterowania ~18x za maly
+        (canardy) albo za duzy. Furtka diagnostyczna, jak w aero.py:
+        FLIGHTSIM_ALLOW_STALE_LREF=1.
         """
         self.table = table
         self.S_ref = float(S_ref if S_ref is not None else table.S_ref)
@@ -83,6 +86,18 @@ class AeroSurfaceEffector(Effector):
         self.name = name
         if self.S_ref <= 0.0 or self.d_ref <= 0.0:
             raise ValueError("AeroSurfaceEffector: S_ref i d_ref musza byc > 0")
+
+        tab_d = float(getattr(table, "d_ref", 0.0) or 0.0)
+        if (tab_d > 0.0 and abs(self.d_ref - tab_d) > 0.05 * self.d_ref
+                and os.environ.get("FLIGHTSIM_ALLOW_STALE_LREF") != "1"):
+            raise StaleLrefError(
+                f"AeroSurfaceEffector '{name}': tablica pochodnych sterowania "
+                f"znormalizowana przez LREF={tab_d} m, a efektor mnozy przez "
+                f"d_ref={self.d_ref} m ({tab_d / self.d_ref:.1f}x rozbieznosci).\n"
+                f"To najpewniej wynik ze STAREGO decka (LREF = dlugosc kadluba). "
+                f"Przelicz na Windows:\n"
+                f"    python run_control_datcom.py ctrl --case <konfiguracja> --run\n"
+                f"(diagnostycznie mozna pominac: FLIGHTSIM_ALLOW_STALE_LREF=1)")
 
     @classmethod
     def from_geometry(cls, table: ControlDerivTable, geom,
