@@ -22,7 +22,8 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .derivatives import PANEL_PATTERNS, ControlDerivTable, fit_derivative_from_sweep
+from .derivatives import (PANEL_PATTERNS, ControlDerivTable,
+                          expected_pitch_sign, fit_derivative_from_sweep)
 
 # Wspolczynnik DATCOM -> pochodna, ktora z niego liczymy.
 # Kanal -> (nazwa pola w ControlDerivTable, klucz wspolczynnika DATCOM)
@@ -80,6 +81,7 @@ def build_control_derivatives(out_path,
                               sweep_deg: Optional[List[float]] = None,
                               linear_range_deg: float = 6.0,
                               S_ref: float = 0.0, d_ref: float = 0.0,
+                              control_x: Optional[float] = None,
                               verbose: bool = True) -> ControlDerivTable:
     """
     Buduje ControlDerivTable z pliku wyjsciowego sweepa wychylen.
@@ -259,9 +261,36 @@ def build_control_derivatives(out_path,
                       f"{fi['median_r2']:.4f} min={worst_r2:.4f}"
                       f" @(alpha={wc[0]}, M={wc[1]})  max_dev={worst_dev:.5f}{nb}")
 
+    xcg_base = float(base.cases[0].xcg)
+
+    # --- geometryczna kontrola znaku (opcjonalna) ------------------------- #
+    # Dla znanej pozycji zestawu sterowego sprawdzamy, czy ZMIERZONY znak
+    # sign(Cm_delta) zgadza sie z geometria: sign(CN_delta)*sign(xcg - x_surface).
+    # Rozjazd = najczesciej zle przypisanie paneli do plaszczyzn (PANEL_PATTERNS)
+    # albo zly zestaw w sweepie — glosne ostrzezenie zamiast cichego bledu znaku.
+    # Szczegolnie istotne dla sterowania OGONOWEGO (za xcg), gdzie relacja znaku
+    # jest ODWROTNA niz dla canardow i latwo o pomylke skopiowana z canardow.
+    if control_x is not None:
+        ia0 = int(np.argmin(np.abs(alpha_deg)))
+        cm0 = float(np.mean(tables["Cm_delta"][ia0]))
+        cn0 = float(np.mean(tables["CN_delta"][ia0]))
+        s_exp = expected_pitch_sign(float(control_x), xcg_base)
+        pos = "PRZED" if s_exp > 0 else ("ZA" if s_exp < 0 else "NA")
+        if abs(cm0) > 1e-9 and abs(cn0) > 1e-9 and s_exp != 0.0:
+            ok = (np.sign(cm0) == np.sign(cn0) * s_exp)
+            msg = (f"[ctrl] kontrola znaku: zestaw x={control_x:.3f} m {pos} "
+                   f"xcg={xcg_base:.3f} m -> oczekiwano sign(Cm_delta)="
+                   f"{'+' if s_exp>0 else '-'}sign(CN_delta); "
+                   f"zmierzono Cm_delta={cm0:+.4f}, CN_delta={cn0:+.4f}")
+            if ok and verbose:
+                print(msg + "  [OK]")
+            elif not ok:
+                print(msg + "\n  OSTRZEZENIE: ZNAK NIEZGODNY Z GEOMETRIA — popraw "
+                      "PANEL_PATTERNS lub wybor zestawu w sweepie, NIE znak w efektorze.")
+
     tab = ControlDerivTable(
         alpha_rad=np.deg2rad(alpha_deg), mach=mach,
-        xcg_ref=float(base.cases[0].xcg),
+        xcg_ref=xcg_base,
         S_ref=S_ref or float(base.cases[0].sref),
         d_ref=d_ref or float(base.cases[0].lref),
         fit_info=fit_info, **tables)

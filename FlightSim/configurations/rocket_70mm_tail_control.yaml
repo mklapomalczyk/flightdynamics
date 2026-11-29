@@ -1,0 +1,84 @@
+# configurations/rocket_70mm_tail_control.yaml
+# =============================================
+# Sterowanie OGONOWE (tail control): tylne stateczniki są jednocześnie
+# powierzchnią NOŚNĄ (stateczność) i STERUJĄCĄ (wychylenie). W przeciwieństwie
+# do canardów są ZA środkiem ciężkości, więc:
+#   - dodatnie wychylenie d_pitch daje moment STABILIZUJĄCY (nos w dół),
+#   - relacja znaku jest ODWROTNA niż canardów: sign(Cm_delta) = -sign(CN_delta).
+# Fizyka znaku bierze się z pomiaru DATCOM — tu tylko deklarujemy geometrię.
+#
+# Reprezentacja: zestaw ogonowy jest w `control_surfaces` (NIE w `fins`), bo
+# pasywna aero generowana jest z include_controls=True (deck zawiera zestaw przy
+# DELTA=0 → stateczność), a sweep wychyleń daje pochodne sterowania. Dublowanie
+# go także w `fins` dałoby dwa $FINSET w tym samym miejscu.
+# Jednostki: metry [m], stopnie [deg], kilogramy [kg], niutony [N].
+
+name: rocket_70mm_tail_control
+
+control_type: tail
+
+flight_conditions:
+  mach:  [0.1, 0.2, 0.3, 0.4, 0.8, 0.9, 1.0, 1.1, 2.3]
+  alpha: [-10.0, -8.0, -6.0, -4.0, -2.0,
+           0.0, 2.0, 4.0, 6.0, 8.0, 10.0]
+  altitude: 1000.0
+
+body:
+  length:   1.285
+  diameter: 0.070
+  nose:
+    type:   ogive
+    length: 0.225
+  boattail:
+    diameter: 0.052
+    length:   0.044
+    type:     cone
+
+# Brak osobnych statecznikow pasywnych — ster ogonowy pełni obie role.
+fins: []
+
+# ---- Powierzchnie sterowe: ruchome stateczniki ogonowe ---------------- #
+# Pozycja ZA srodkiem ciezkosci (xcg_ref = 0.71 m). Geometria jak main_fins
+# z baseline, ale bez zaklinowania (cant_angle = 0) — sterowanie, nie spin.
+control_surfaces:
+  - name:     tail_control
+    count:    4          # uklad krzyzowy, PHIF = 0/90/180/270
+    position: 1.160      # x natarcia nasady od nosa [m] — ZA xcg 0.71
+    span:       0.0575
+    root_chord: 0.120
+    tip_chord:  0.081
+    sweep_le:   35.0
+    deflection: 0.0
+    thickness:  0.002
+    cant_angle: 0.0
+
+control:
+  delta_sweep_deg: [-10.0, -8.0, -6.0, -4.0, -2.0,
+                    0.0, 2.0, 4.0, 6.0, 8.0, 10.0]
+  linear_fit_range_deg: 6.0
+
+actuator:
+  type: zero_order
+
+mass:
+  xcg_ref: 0.71
+
+mass_model:
+  full:
+    mass:   4.200
+    xcg:    0.773
+    Iyy:    0.646
+    Ixx:    0.0032
+  empty:
+    mass:   3.430
+    xcg:    0.710
+    Iyy:    0.532
+    Ixx:    0.0028
+
+propulsion:
+  nozzle_diameter: 0.040
+  thrust_profile:
+    - [0.0000,  649.30]
+    - [0.8109, 1071.56]
+    - [1.4417, 1460.61]
+    - [1.7120,   27.42]

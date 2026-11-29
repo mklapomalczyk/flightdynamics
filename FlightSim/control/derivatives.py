@@ -32,6 +32,27 @@ PANEL_PATTERNS: Dict[str, List[float]] = {
 }
 
 
+def expected_pitch_sign(x_surface: float, xcg: float) -> float:
+    """
+    Oczekiwana relacja znaku miedzy pochodna momentu a sila dla powierzchni
+    sterowej w pozycji osiowej `x_surface` [m od nosa] i srodku ciezkosci `xcg`:
+
+        sign(Cm_delta) == sign(CN_delta) * expected_pitch_sign(x_surface, xcg)
+
+    Dodatnie wychylenie daje przyrost sily normalnej CN_delta na powierzchni;
+    jej moment wzgledem xcg zalezy od ramienia (xcg - x_surface):
+      - powierzchnia PRZED xcg (canard): ramie > 0 -> ten sam znak (+1),
+        wychylenie destabilizuje (dziala jak dodatni Cm_alpha),
+      - powierzchnia ZA xcg (ogon):     ramie < 0 -> znak przeciwny (-1),
+        wychylenie stabilizuje.
+
+    Zwraca +1.0 / -1.0 (lub 0.0 gdy x_surface == xcg — brak ramienia pitch).
+    To NIE narzuca znaku pochodnych (te biora sie z DATCOM) — sluzy jako
+    geometryczna KONTROLA spojnosci (patrz datcom_control.build_control_derivatives).
+    """
+    return float(np.sign(xcg - x_surface))
+
+
 @dataclass
 class ControlDerivTable:
     """

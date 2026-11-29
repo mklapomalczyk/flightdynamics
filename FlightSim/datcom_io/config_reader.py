@@ -128,7 +128,16 @@ class ReactionJetsConfig:
     control_rate_hz: Optional[float] = 100.0   # ticki sterownika; None = tylko harmonogram
 
 
-CONTROL_TYPES = ("none", "canards", "reaction_jets")
+# Typy sterowania aerodynamicznego POWIERZCHNIAMI — wszystkie obslugiwane tym
+# samym efektorem (control/effectors/aero_surface.py), bo roznia sie wylacznie
+# tablica pochodnych C*_delta z DATCOM (czyli POLOZENIEM i geometria zestawu):
+#   canards — zestaw PRZED srodkiem ciezkosci (destabilizujacy w pitch),
+#   tail    — zestaw ZA srodkiem ciezkosci (sterowanie ogonowe, stabilizujacy),
+#   wing    — zestaw w okolicy srodka (duze skrzydla sterujace).
+# Rozroznienie sluzy walidacji geometrii i czytelnosci konfiguracji; fizyka
+# znaku bierze sie z pomiaru DATCOM (patrz nizej, kontrola polozenia).
+AERO_SURFACE_CONTROL_TYPES = ("canards", "tail", "wing")
+CONTROL_TYPES = ("none", "canards", "tail", "wing", "reaction_jets")
 
 
 @dataclass
@@ -316,10 +325,31 @@ def load_config(yaml_path: Path) -> RocketConfig:
     if control_type not in CONTROL_TYPES:
         raise ValueError(f"{yaml_path.name}: nieznany control_type {control_type!r} "
                          f"(dozwolone: {', '.join(CONTROL_TYPES)})")
-    if control_type == "canards" and not control:
-        raise ValueError(f"{yaml_path.name}: control_type: canards wymaga sekcji control_surfaces")
+    # Sterowanie powierzchniami (canards/tail/wing) — wszystkie wymagaja
+    # control_surfaces; obsluguje je ten sam efektor, roznica to POLOZENIE.
+    if control_type in AERO_SURFACE_CONTROL_TYPES and not control:
+        raise ValueError(f"{yaml_path.name}: control_type: {control_type} wymaga "
+                         f"sekcji control_surfaces")
     if control_type == "reaction_jets" and reaction_jets is None:
         raise ValueError(f"{yaml_path.name}: control_type: reaction_jets wymaga sekcji reaction_jets")
+
+    # Kontrola polozenia zestawu sterowego wzgledem srodka ciezkosci. NIE jest
+    # bledem (fizyka znaku bierze sie z DATCOM), ale rozjazd typu z geometria to
+    # najczestsze zrodlo pomylki — ostrzegamy glosno. Canardy musza byc PRZED
+    # xcg, ogon ZA; skrzydlo ~ w okolicy (bez twardego warunku).
+    if control_type in AERO_SURFACE_CONTROL_TYPES and control:
+        xcg_ref = float(data["mass"]["xcg_ref"])
+        # srodek nacisku zestawu ~ natarcie nasady + 1/4 ciеciwy (przyblizenie)
+        for cs in control:
+            x_mac = cs.position + 0.25 * cs.root_chord
+            if control_type == "canards" and x_mac >= xcg_ref:
+                print(f"[config] OSTRZEZENIE {yaml_path.name}: canard '{cs.name}' "
+                      f"(x~{x_mac:.3f} m) jest ZA xcg={xcg_ref:.3f} m — to nie "
+                      f"canard tylko sterowanie ogonowe. Sprawdz control_type.")
+            if control_type == "tail" and x_mac <= xcg_ref:
+                print(f"[config] OSTRZEZENIE {yaml_path.name}: ster ogonowy '{cs.name}' "
+                      f"(x~{x_mac:.3f} m) jest PRZED xcg={xcg_ref:.3f} m — to nie "
+                      f"ogon tylko canard. Sprawdz control_type.")
 
     # ---- Mass --------------------------------------------------------- #
     mass = Mass(xcg_ref=float(data["mass"]["xcg_ref"]))

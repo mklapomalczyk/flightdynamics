@@ -1,0 +1,87 @@
+# configurations/rocket_70mm_wing_control.yaml
+# =============================================
+# Sterowanie SKRZYDŁAMI (wing control): duże powierzchnie w okolicy środka
+# ciężkości, pełniące głównie rolę sterującą (duża siła, małe ramię). Stateczność
+# zapewniają pasywne stateczniki ogonowe (`fins`), a skrzydła są ruchome
+# (`control_surfaces`). Położenie skrzydeł ~w okolicy xcg (0.71 m): ramię pitch
+# małe, więc dominują siła normalna CN_delta i sprzężenie z tłumieniem — znak
+# momentu bierze się z pomiaru DATCOM (bez twardego warunku położenia).
+# Jednostki: metry [m], stopnie [deg], kilogramy [kg], niutony [N].
+
+name: rocket_70mm_wing_control
+
+control_type: wing
+
+flight_conditions:
+  mach:  [0.1, 0.2, 0.3, 0.4, 0.8, 0.9, 1.0, 1.1, 2.3]
+  alpha: [-10.0, -8.0, -6.0, -4.0, -2.0,
+           0.0, 2.0, 4.0, 6.0, 8.0, 10.0]
+  altitude: 1000.0
+
+body:
+  length:   1.285
+  diameter: 0.070
+  nose:
+    type:   ogive
+    length: 0.225
+  boattail:
+    diameter: 0.052
+    length:   0.044
+    type:     cone
+
+# Pasywne stateczniki ogonowe — zapewniaja statecznosc statyczna.
+fins:
+  - name: main_fins
+    count:        4
+    position:     1.160
+    span:         0.0575
+    root_chord:   0.120
+    tip_chord:    0.081
+    sweep_le:     35.0
+    cant_angle:   0.0
+    thickness:    0.002
+    profile:      hex
+
+# ---- Powierzchnie sterowe: ruchome skrzydla w okolicy xcg ------------- #
+# Duza rozpietosc/cieciwa, polozone ~przy srodku ciezkosci (0.71 m).
+control_surfaces:
+  - name:     wings
+    count:    4          # uklad krzyzowy, PHIF = 0/90/180/270
+    position: 0.620      # x natarcia nasady od nosa [m] — okolica xcg
+    span:       0.090    # wieksze niz canardy/stateczniki (skrzydlo)
+    root_chord: 0.150
+    tip_chord:  0.075
+    sweep_le:   25.0
+    deflection: 0.0
+    thickness:  0.003
+
+control:
+  delta_sweep_deg: [-10.0, -8.0, -6.0, -4.0, -2.0,
+                    0.0, 2.0, 4.0, 6.0, 8.0, 10.0]
+  linear_fit_range_deg: 6.0
+
+actuator:
+  type: zero_order
+
+mass:
+  xcg_ref: 0.71
+
+mass_model:
+  full:
+    mass:   4.200
+    xcg:    0.773
+    Iyy:    0.646
+    Ixx:    0.0032
+  empty:
+    mass:   3.430
+    xcg:    0.710
+    Iyy:    0.532
+    Ixx:    0.0028
+
+propulsion:
+  nozzle_diameter: 0.040
+  thrust_profile:
+    - [0.0000,  649.30]
+    - [0.8109, 1071.56]
+    - [1.4417, 1460.61]
+    - [1.7120,   27.42]
