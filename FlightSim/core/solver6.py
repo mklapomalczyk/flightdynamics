@@ -200,9 +200,10 @@ def run_simulation_6dof(
 
     ctrl_idx = 0
     if _n_ctrl > 0:
-        ctrl_idx = 15 if _dual_spin_active else 14
+        ctrl_idx = 16 if _dual_spin_active else 14   # dual-spin: p_fwd, phi_rel
     res = SimResult6DOF.from_raw(res_t, y, status=sim_status,
-                                 ctrl_idx=ctrl_idx)
+                                 ctrl_idx=ctrl_idx,
+                                 dual_spin=_dual_spin_active)
     res.jet_events = jet_events
     return res
 

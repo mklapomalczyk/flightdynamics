@@ -199,6 +199,16 @@ class ForceModel6DOF:
             v, w  = state.v, state.w
             p, qr, r = state.p, state.qr, state.r
 
+        # ---- Dual-spin: stany sekcji przedniej -------------------------- #
+        # x[14] = p_fwd, x[15] = phi_rel (patrz core/state6.py). Czytane TU,
+        # bo potrzebuja ich sterowanie (stery na obracajacej sie sekcji) oraz
+        # rownania pitch/yaw (moment pedu Hx obu sekcji, nizej).
+        p_fwd = 0.0
+        phi_rel = 0.0
+        if self._dual_spin is not None:
+            p_fwd   = float(x[14]) if len(x) > 14 else 0.0
+            phi_rel = float(x[15]) if len(x) > 15 else 0.0
+
         # ---- Wiatr -> predkosc wzgledem powietrza (tylko do aero) ------- #
         # Wiatr aktywny TYLKO poza szyna (jak v,w,p,qr,r). u_air/v_air/w_air
         # uzywane WYLACZNIE do katow aero/mach/q_dyn — dynamika (du_dt itd.)
@@ -348,6 +358,7 @@ class ForceModel6DOF:
         # jest zerowy i model zachowuje sie identycznie jak wczesniej.
         ctrl_F = _ZERO3
         ctrl_M = _ZERO3
+        ctrl_Mx_fwd = 0.0
         ctrl_diag = None
         _ctrl_xa = None
         _ctrl_fs = None
@@ -358,12 +369,14 @@ class ForceModel6DOF:
                 speed=speed, p=p, q=qr, r=r, m=m,
                 Ixx=Ixx, Iyy=Iyy, Izz=Izz, xcg=xcg,
                 thrust=thrust, on_rail=bool(on_rail), rho=atm.density,
+                p_fwd=p_fwd, phi_rel=phi_rel,
             )
             if self._n_ctrl_states > 0:
-                idx_ctrl = 15 if self._dual_spin is not None else 14
+                idx_ctrl = 16 if self._dual_spin is not None else 14   # dual-spin: p_fwd, phi_rel
                 _ctrl_xa = x[idx_ctrl:idx_ctrl + self._n_ctrl_states]
             _wr = self.control.compute(_ctrl_fs, _ctrl_xa)
             ctrl_F, ctrl_M, ctrl_diag = _wr.F, _wr.M, _wr.diag
+            ctrl_Mx_fwd = float(getattr(_wr, "Mx_fwd", 0.0))
 
         # ---- Grawitacja w body frame ------------------------------------ #
         g_launch = np.array([0.0, 0.0, +g])
@@ -390,7 +403,10 @@ class ForceModel6DOF:
         # ---- Sumy momentów ---------------------------------------------- #
         # Sterowanie dokladane do sum (wszystkie TRZY osie — wczesniej istnial
         # tylko martwy placeholder w pitch, a yaw i roll nie mialy go wcale).
-        MX = MA_roll  + ctrl_M[0]
+        # Mx_fwd (stery na sekcji przedniej dual-spin): bez dual-spin to jedna
+        # bryla, wiec dziala na cala rakiete; z dual-spin trafia do rownania
+        # sekcji przedniej (blok dual-spin nizej), nie tutaj.
+        MX = MA_roll  + ctrl_M[0] + (ctrl_Mx_fwd if self._dual_spin is None else 0.0)
         MY = MA_pitch + M_thrust_pitch + ctrl_M[1]
         MZ = MA_yaw   + M_thrust_yaw   + ctrl_M[2]
 
@@ -402,8 +418,23 @@ class ForceModel6DOF:
             dr_dt  = 0.0
         else:
             dp_dt  = MX / Ixx if Ixx > 1e-10 else 0.0
-            dqr_dt = (MY + (Izz - Ixx) * p * r)  / Iyy if Iyy > 1e-10 else 0.0
-            dr_dt  = (MZ + (Ixx - Iyy) * p * qr) / Izz if Izz > 1e-10 else 0.0
+            if self._dual_spin is None:
+                dqr_dt = (MY + (Izz - Ixx) * p * r)  / Iyy if Iyy > 1e-10 else 0.0
+                dr_dt  = (MZ + (Ixx - Iyy) * p * qr) / Izz if Izz > 1e-10 else 0.0
+            else:
+                # Dual-spin: uklad ciala obraca sie z sekcja TYLNA (omega =
+                # [p, q, r]), a moment pedu wzdluz osi to suma obu sekcji:
+                #     Hx = Ixx_aft * p + Ixx_fwd * p_fwd
+                # Euler dla ukladu wirujacego z omega:  dH/dt + omega x H = M,
+                #     Iyy dq/dt = MY + Izz*p*r  - r*Hx
+                #     Izz dr/dt = MZ - Iyy*p*q  + q*Hx
+                # Dla p_fwd = p (sekcje sztywno) Hx = Ixx*p i wzory redukuja sie
+                # do galezi jednobrylowej. Wczesniej uzywano Ixx_calk*p_aft, co
+                # przy "odkreconym" przodzie zawyzalo sztywnosc zyroskopowa.
+                Hx = (self._dual_spin.aft.Ixx * p
+                      + self._dual_spin.forward.Ixx * p_fwd)
+                dqr_dt = (MY + Izz * p * r - r * Hx) / Iyy if Iyy > 1e-10 else 0.0
+                dr_dt  = (MZ - Iyy * p * qr + qr * Hx) / Izz if Izz > 1e-10 else 0.0
 
         # ---- Kinematyka pozycji ----------------------------------------- #
         vel_launch = DCM.T @ np.array([u, v, w])
@@ -478,7 +509,6 @@ class ForceModel6DOF:
         dp_fwd_dt = 0.0
         if self._dual_spin is not None:
             ds    = self._dual_spin
-            p_fwd = float(x[14]) if len(x) > 14 else 0.0
 
             # Moment tarcia łożyska [N·m] — przenosi moment między sekcjami
             # M_bearing > 0 gdy p_aft > p_fwd (hamuje aft, napędza fwd)
@@ -500,13 +530,18 @@ class ForceModel6DOF:
                 MA_damp_aft = (Clp_aft * (p * self.geom.d_ref / (2.0 * speed))
                                * q_dyn * self.geom.S_ref * self.geom.d_ref)
 
-            M_aft  = MA_roll_cant + MA_damp_aft - M_bearing
+            # Sterowanie zamontowane na sekcji tylnej (ctrl_M[0], np. jety)
+            # i staly moment niesymetrii wykonania tez dzialaja na tyl —
+            # wczesniej w trybie dual-spin byly po cichu pomijane.
+            M_aft  = (MA_roll_cant + MA_damp_aft + MA_roll_const
+                      + ctrl_M[0] - M_bearing)
             Ixx_aft = ds.aft.Ixx
             dp_dt  = M_aft / Ixx_aft if (Ixx_aft > 1e-10 and not on_rail) else 0.0
 
             # --- Sekcja przednia (fwd) ---
-            # Momenty: canard roll (placeholder=0) + tłumienie + tarcie łożyska
-            MA_roll_canard = 0.0   # placeholder — canard CLL gdy dodane
+            # Momenty: sterowanie na sekcji przedniej (ControlWrench.Mx_fwd)
+            # + tłumienie + tarcie łożyska
+            MA_roll_canard = ctrl_Mx_fwd
 
             Clp_fwd = float(getattr(ds.forward, 'Clp', 0.0))
             MA_damp_fwd = 0.0
@@ -526,7 +561,8 @@ class ForceModel6DOF:
             d_rail_dist_dt,
         ])
         if self._dual_spin is not None:
-            base = np.append(base, dp_fwd_dt)
+            # d(phi_rel)/dt = p_fwd - p_aft
+            base = np.append(base, [dp_fwd_dt, p_fwd - p])
         if self._n_ctrl_states > 0 and self.control is not None and _ctrl_fs is not None:
             dxa = self.control.actuator_derivatives(_ctrl_fs, _ctrl_xa)
             base = np.append(base, dxa)

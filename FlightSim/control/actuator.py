@@ -68,7 +68,8 @@ class SecondOrderActuator(Actuator):
         delta_ddot = wn^2 * (delta_cmd - delta) - 2*zeta*wn*delta_dot
 
     Stany ODE (2 na kanal): [delta_0, delta_dot_0, delta_1, delta_dot_1, ...]
-    Trafiaja do wektora stanu solvera od indeksu 15+ (za IDX_PFWD=14).
+    Trafiaja do wektora stanu solvera od indeksu 14 (bez dual-spin) albo 16
+    (dual-spin: za p_fwd=14 i phi_rel=15).
     """
 
     def __init__(self, n_channels: int, wn: float = 60.0, zeta: float = 0.7,

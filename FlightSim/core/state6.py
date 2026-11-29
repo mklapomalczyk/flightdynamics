@@ -49,6 +49,11 @@ IDX_QR  = 11   # pitch rate (qr żeby nie kolidować z q kwaternionem)
 IDX_R         = 12
 IDX_RAIL_DIST = 13   # rail_dist
 IDX_PFWD      = 14   # p_fwd dual-spin
+IDX_PHIREL    = 15   # phi_rel dual-spin: kat obrotu przodu wzgledem tylu [rad]
+# Uklad wektora stanu solvera:
+#   [0..12] stan 6DOF, [13] rail_dist,
+#   dual-spin: [14] p_fwd, [15] phi_rel,
+#   dalej stany aktuatora sterowania (od 14 albo od 16 przy dual-spin).
 
 STATE_SIZE_6DOF      = 13
 STATE_SIZE_6DOF_RAIL = 14
@@ -78,6 +83,7 @@ class State6DOF:
     qr: float = 0.0   # pitch rate
     r:  float = 0.0   # yaw rate
     p_fwd: float = 0.0   # roll rate — forward body (dual-spin)
+    phi_rel: float = 0.0 # kat obrotu przodu wzgledem tylu [rad] (dual-spin)
 
     # ------------------------------------------------------------------ #
     #  Fabryki
@@ -91,6 +97,7 @@ class State6DOF:
             q0=x[IDX_Q0], q1=x[IDX_Q1], q2=x[IDX_Q2], q3=x[IDX_Q3],
             p=x[IDX_P], qr=x[IDX_QR], r=x[IDX_R],
             p_fwd=float(x[IDX_PFWD]) if len(x) > IDX_PFWD else 0.0,
+            phi_rel=float(x[IDX_PHIREL]) if len(x) > IDX_PHIREL else 0.0,
         )
 
     @classmethod
@@ -150,7 +157,8 @@ class State6DOF:
         if include_rail:
             base = np.append(base, 0.0)   # rail_dist = 0 na starcie
         if include_pfwd:
-            base = np.append(base, self.p_fwd)
+            # dual-spin: dwa stany — p_fwd i phi_rel
+            base = np.append(base, [self.p_fwd, self.phi_rel])
         return base
 
     @property
@@ -265,6 +273,7 @@ class SimResult6DOF:
     qr:    np.ndarray
     r:     np.ndarray
     p_fwd:  np.ndarray = field(default_factory=lambda: np.array([]))
+    phi_rel: np.ndarray = field(default_factory=lambda: np.array([]))
     # Stany aktuatora (opcjonalne) — wychylenie [deg] i prędkość [deg/s] na kanał
     d_pitch_act: np.ndarray = field(default_factory=lambda: np.array([]))
     d_yaw_act:   np.ndarray = field(default_factory=lambda: np.array([]))
@@ -311,7 +320,8 @@ class SimResult6DOF:
     @classmethod
     def from_raw(cls, t: np.ndarray, y: np.ndarray,
                  status: str = "ok",
-                 ctrl_idx: int = 0) -> "SimResult6DOF":
+                 ctrl_idx: int = 0,
+                 dual_spin: bool = False) -> "SimResult6DOF":
         n_ch = 0
         if ctrl_idx > 0 and y.shape[0] > ctrl_idx:
             n_ch = min((y.shape[0] - ctrl_idx) // 2, 3)
@@ -322,7 +332,11 @@ class SimResult6DOF:
             u=y[IDX_U],  v=y[IDX_V],  w=y[IDX_W],
             q0=y[IDX_Q0], q1=y[IDX_Q1], q2=y[IDX_Q2], q3=y[IDX_Q3],
             p=y[IDX_P],  qr=y[IDX_QR], r=y[IDX_R],
-            p_fwd=y[IDX_PFWD] if y.shape[0] > IDX_PFWD else empty.copy(),
+            # p_fwd/phi_rel TYLKO przy dual-spin — wczesniej przy samym
+            # sterowaniu (stany aktuatora od indeksu 14) p_fwd czytalo
+            # wychylenie aktuatora.
+            p_fwd=y[IDX_PFWD] if dual_spin else empty.copy(),
+            phi_rel=y[IDX_PHIREL] if dual_spin else empty.copy(),
             d_pitch_act=y[ctrl_idx]     if n_ch >= 1 else empty.copy(),
             d_yaw_act=y[ctrl_idx + 2]   if n_ch >= 2 else empty.copy(),
             d_roll_act=y[ctrl_idx + 4]  if n_ch >= 3 else empty.copy(),

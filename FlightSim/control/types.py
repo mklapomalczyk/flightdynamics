@@ -48,6 +48,10 @@ class FlightState:
     thrust:  float = 0.0     # [N]
     on_rail: bool  = False
     rho:     float = 0.0     # [kg/m^3]
+    # Dual-spin (0 gdy nieaktywny). Uklad ciala = sekcja TYLNA (ta, ktorej
+    # orientacje calkuje kwaternion); p powyzej to jej predkosc obrotowa.
+    p_fwd:   float = 0.0     # predkosc obrotowa sekcji PRZEDNIEJ [rad/s]
+    phi_rel: float = 0.0     # kat obrotu przodu wzgledem tylu, phi_fwd - phi_aft [rad]
 
 
 @dataclass(frozen=True)
@@ -87,6 +91,13 @@ class ControlWrench:
     F:    np.ndarray = field(default_factory=lambda: np.zeros(3))
     M:    np.ndarray = field(default_factory=lambda: np.zeros(3))
     diag: Dict[str, float] = field(default_factory=dict)
+    # Moment PRZECHYLAJACY dzialajacy na sekcje PRZEDNIA rakiety dual-spin
+    # (np. stery na obracajacej sie glowicy) [N*m]. M[0] dziala na sekcje
+    # tylna (= cialo, wzgledem ktorego liczony jest kwaternion). Pitch/yaw
+    # sa wspolne dla obu sekcji (lozysko przenosi je sztywno), wiec trafiaja
+    # do M[1], M[2] niezaleznie od miejsca montazu. Bez dual-spin model
+    # sumuje Mx_fwd z M[0] (jedna bryla).
+    Mx_fwd: float = 0.0
 
     def __add__(self, other: "ControlWrench") -> "ControlWrench":
         """Sumowanie wielu efektorow (np. canardy + TVC) jest darmowe."""
@@ -94,7 +105,8 @@ class ControlWrench:
             return NotImplemented
         d = dict(self.diag)
         d.update(other.diag)
-        return ControlWrench(F=self.F + other.F, M=self.M + other.M, diag=d)
+        return ControlWrench(F=self.F + other.F, M=self.M + other.M, diag=d,
+                             Mx_fwd=self.Mx_fwd + other.Mx_fwd)
 
     @property
     def Mx(self) -> float:  # roll
