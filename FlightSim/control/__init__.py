@@ -24,7 +24,8 @@ from .types import ControlCommand, ControlWrench, FlightState
 from .commander import Commander, ZeroCommander, StepCommander, ConstantCommander
 from .actuator import Actuator, PassthroughActuator, SecondOrderActuator
 from .effectors import (Effector, AeroSurfaceEffector, JetLayout, JetRow,
-                        JetThrustProfile, ReactionJetEffector)
+                        JetThrustProfile, ReactionJetEffector,
+                        RotatingSectionEffector)
 from .jets import (JetCommander, JetEvent, JetPulseRequest, JetTickContext,
                    LF_DIRECTIONS, NoJetCommander, ReactionJetSystem,
                    RollAwareJetCommander, ScheduleJetCommander,
@@ -36,7 +37,7 @@ __all__ = [
     "ControlCommand", "ControlWrench", "FlightState",
     "Commander", "ZeroCommander", "StepCommander", "ConstantCommander",
     "Actuator", "PassthroughActuator", "SecondOrderActuator",
-    "Effector", "AeroSurfaceEffector",
+    "Effector", "AeroSurfaceEffector", "RotatingSectionEffector",
     "JetLayout", "JetRow", "JetThrustProfile", "ReactionJetEffector",
     "JetCommander", "JetEvent", "JetTickContext", "NoJetCommander",
     "ReactionJetSystem", "ScheduleJetCommander", "build_reaction_jet_system",

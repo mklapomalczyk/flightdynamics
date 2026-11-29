@@ -129,9 +129,17 @@ class AeroSurfaceEffector(Effector):
         My = c["Cm_delta"] * d_pitch * qSd
         Mz = c["Cn_delta"] * d_yaw   * qSd
 
-        # Sily: CN dziala wzdluz +Z_body przy dodatnim wychyleniu pitch
-        # (ten sam kierunek co CN aerodynamiczne, patrz FA_z w force_model6).
-        Fz = c["CN_delta"] * d_pitch * qS
+        # Sily w ukladzie ciala (X-przod, Y-prawo, Z-dol), w tej samej
+        # konwencji co pasywna aerodynamika w forces/force_model6.py:
+        #   FA_z = -aero.FA_z  ->  dodatnie CN dziala w -Z ("do gory"),
+        #   FA_y = +CY*qS      ->  dodatnie CY dziala w +Y.
+        # Wczesniej bylo Fz = +CN*delta*qS (z komentarzem "ten sam kierunek co
+        # CN aerodynamiczne") — ale model sil NEGUJE CN, a sterowania juz nie,
+        # wiec sila normalna od sterow miala odwrotny znak niz pasywna i
+        # niespojny z momentem: dla canarda (Cm_d>0, CN_d>0, przed xcg) sila
+        # do gory musi dawac nos do gory, czyli Fz < 0 przy My > 0.
+        # Wykryte testem obrotu wektorow (tests/test_rotating_section.py).
+        Fz = -c["CN_delta"] * d_pitch * qS
         Fy = c["CY_delta"] * d_yaw   * qS
 
         return ControlWrench(

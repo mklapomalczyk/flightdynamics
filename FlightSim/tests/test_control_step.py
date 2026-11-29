@@ -288,15 +288,20 @@ pre_mask = r_2nd.t < 2.9
 check("przed impulsem: zgodne z control=None",
       np.allclose(r_2nd.theta[pre_mask], r_none.theta[pre_mask], atol=1e-8))
 
-# Po impulsie: ta sama zmiana znaku co passthrough, ale mniejsza (lag serwa)
+# Po impulsie: ten sam znak co passthrough i podobna wielkosc. Serwo 2. rzedu
+# (wn=15 rad/s >> 1/czas impulsu) przenosi impuls o TEJ SAMEJ powierzchni,
+# tylko przesuniety w czasie — koncowe odchylenie theta zalezy wiec od fazy
+# wzgledem dynamiki pitch i moze byc o kilka % wieksze albo mniejsze.
+# (Wczesniejsza asercja "wieksza niz passthrough" byla empiryczna: przy
+# blednym znaku sily od sterow, Fz=+CN, wychodzilo +4%, po poprawce -1.7%.)
 d_theta_2nd = np.degrees(r_2nd.theta[-1] - r_none.theta[-1])
 check("po impulsie: theta odchylona (ten sam znak co passthrough)",
       d_theta_2nd > 0.0, f"(dtheta={d_theta_2nd:.3f} deg)")
 check("serwo 2. rzedu: odpowiedz rozni sie od passthrough (dynamika serwa)",
       abs(d_theta_2nd - d_theta) > 0.001,
       f"(2nd={d_theta_2nd:.3f} vs PT={d_theta:.3f} deg)")
-check("serwo 2. rzedu: wieksza odpowiedz niz passthrough (trailing response)",
-      abs(d_theta_2nd) > abs(d_theta),
+check("serwo 2. rzedu: ta sama powierzchnia impulsu -> odpowiedz w 10% passthrough",
+      abs(d_theta_2nd - d_theta) < 0.10 * abs(d_theta),
       f"(2nd={d_theta_2nd:.3f} vs PT={d_theta:.3f} deg)")
 
 print("\n" + "=" * 62)
