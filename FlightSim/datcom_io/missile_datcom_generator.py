@@ -65,7 +65,8 @@ def _wrap_namelist_array(var_name: str, values, value_fmt, indent: str,
     return lines
 
 
-def _effective_fin_sets(cfg: RocketConfig, include_controls: bool = True):
+def _effective_fin_sets(cfg: RocketConfig, include_controls: bool = True,
+                        include_forward: bool = False):
     """
     Laczy pletwy pasywne (cfg.fins) i powierzchnie sterowe (cfg.control_surfaces)
     w jedna liste zestawow $FINSETn.
@@ -81,7 +82,11 @@ def _effective_fin_sets(cfg: RocketConfig, include_controls: bool = True):
     """
     items = [(f, False) for f in cfg.fins]
     if include_controls:
-        items += [(cs, True) for cs in getattr(cfg, "control_surfaces", [])]
+        # Zestawy na glowicy dual-spin (mount: forward) tylko na zadanie:
+        # pasywna aerodynamika ich NIE zawiera (liczy je efektor sekcji
+        # przedniej), sa potrzebne wylacznie w deckach sweepa pary.
+        items += [(cs, True) for cs in getattr(cfg, "control_surfaces", [])
+                  if include_forward or getattr(cs, "mount", "body") != "forward"]
 
     # DATCOM przyjmuje maksymalnie 4 zestawy ($FINSET1..4).
     items.sort(key=lambda it: float(it[0].position))
@@ -103,7 +108,8 @@ MIN_SPACING_SEMISPANS = 4.0
 _SPACING_WARNED: set = set()
 
 
-def fin_set_spacing(cfg: RocketConfig, include_controls: bool = True) -> list[dict]:
+def fin_set_spacing(cfg: RocketConfig, include_controls: bool = True,
+                    include_forward: bool = False) -> list[dict]:
     """
     Odstepy miedzy kolejnymi zestawami pletw (od nosa do ogona).
 
@@ -115,7 +121,8 @@ def fin_set_spacing(cfg: RocketConfig, include_controls: bool = True) -> list[di
       n_semispans = gap / semispan,
       ok        = n_semispans >= MIN_SPACING_SEMISPANS i brak nakladania.
     """
-    sets, _ = _effective_fin_sets(cfg, include_controls=include_controls)
+    sets, _ = _effective_fin_sets(cfg, include_controls=include_controls,
+                                  include_forward=include_forward)
     r = cfg.body.diameter / 2.0
     out = []
     for (fwd, _c1), (aft, _c2) in zip(sets[:-1], sets[1:]):
@@ -132,9 +139,10 @@ def fin_set_spacing(cfg: RocketConfig, include_controls: bool = True) -> list[di
     return out
 
 
-def _warn_fin_spacing(cfg: RocketConfig, include_controls: bool) -> None:
+def _warn_fin_spacing(cfg: RocketConfig, include_controls: bool,
+                      include_forward: bool = False) -> None:
     """Glosne ostrzezenie (raz na konfiguracje i pare) — DATCOM go nie da."""
-    for sp in fin_set_spacing(cfg, include_controls):
+    for sp in fin_set_spacing(cfg, include_controls, include_forward):
         if sp["ok"]:
             continue
         key = (cfg.name, sp["fwd"], sp["aft"], round(sp["gap"], 4))
@@ -166,6 +174,7 @@ def generate_missile_datcom_input(
     include_controls: bool = True,
     emit_gam:     bool = False,
     delta_cases:  list[dict] | None = None,
+    include_forward: bool = False,
 ) -> Path:
     """
     Generuje plik .inp dla Missile DATCOM na podstawie RocketConfig.
@@ -314,10 +323,11 @@ def generate_missile_datcom_input(
     # --- $FINSETn + $DEFLCT --------------------------------------- #
     if not body_only:
         deflect_lines = []
-        eff_sets, ctrl_indices = _effective_fin_sets(cfg, include_controls=include_controls)
-        _warn_fin_spacing(cfg, include_controls)
+        eff_sets, ctrl_indices = _effective_fin_sets(cfg, include_controls=include_controls,
+                                                     include_forward=include_forward)
+        _warn_fin_spacing(cfg, include_controls, include_forward)
 
-        for i, (fin, _is_ctrl) in enumerate(eff_sets, start=1):
+        for i, (fin, is_ctrl) in enumerate(eff_sets, start=1):
             # XLE — pozycja krawędzi natarcia
             # XLE_tip = XLE_root + span * tan(sweep_le)
             xle_root = fin.position
@@ -334,7 +344,19 @@ def generate_missile_datcom_input(
             # rosnaco, jak w przykladach podrecznika (np. PHIF=45.,135.,225.,315.).
             npanel = int(fin.count)
             off    = float(getattr(fin, "roll_offset", 0.0))
-            phif   = sorted(((off + 360.0 / npanel * j) % 360.0) for j in range(npanel))
+            if is_ctrl and npanel == 2:
+                # PARA paneli sterowych (canard_pair): przy off=0 poziomo,
+                # panel 1 po prawej (PHIF=90), panel 2 po lewej (270) — wtedy
+                # wzorzec PAIR_PATTERNS (+d, -d) daje sile nosna w plaszczyznie
+                # pitch bez rolla. off = obrot pary (sweep DATCOM).
+                phif = [(90.0 + off) % 360.0, (270.0 + off) % 360.0]
+            elif is_ctrl:
+                # Panele sterowe: kolejnosc PHIF = numeracja paneli = kolejnosc
+                # wpisow DELTA (podrecznik 3.1.7). NIE sortujemy, zeby wzorzec
+                # wychylen trafil na wlasciwe panele.
+                phif = [((off + 360.0 / npanel * j) % 360.0) for j in range(npanel)]
+            else:
+                phif = sorted(((off + 360.0 / npanel * j) % 360.0) for j in range(npanel))
             phif_str = ",".join(f"{p:.1f}" for p in phif)
     
             # Grubość profilu

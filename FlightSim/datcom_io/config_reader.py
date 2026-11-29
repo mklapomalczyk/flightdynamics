@@ -98,6 +98,31 @@ class ControlSurface:
     # kanalow (control/derivatives.py: PANEL_PATTERNS) zakladaja panele na
     # PHIF = 0/90/180/270. Uklad "X" steru wymaga innego mieszania kanalow.
     roll_offset: float = 0.0
+    # Montaz: "body" — na kadlubie (jedna bryla z reszta rakiety);
+    # "forward" — na sekcji PRZEDNIEJ rakiety dual-spin (obraca sie na
+    # lozysku). Zestawy "forward" NIE wchodza do pasywnej aerodynamiki
+    # (deck aero.py) — caly ich wplyw liczy efektor sekcji przedniej.
+    mount: str = "body"
+
+
+@dataclass
+class CanardPairConfig:
+    """
+    Dual-spin z PARA canardow na obracajacej sie glowicy (control_type:
+    canard_pair). Oba panele wychylone tak, by dawaly sile nosna w TE SAMA
+    strone; kierunek sily w przestrzeni ustawia obrot glowicy silnikiem
+    w lozysku.
+      mode = "baseline": stale wychylenie deflection_deg, sterowanie tylko
+             katem obrotu glowicy,
+      mode = "advanced": dodatkowo komendowane wspolne wychylenie pary.
+    """
+    deflection_deg:   float = 5.0            # stale wychylenie pary (baseline) [deg]
+    mode:             str   = "baseline"     # baseline | advanced
+    max_deflection_deg: float = 10.0         # limit wychylenia (advanced) [deg]
+    motor_max_torque: float = 0.2            # limit momentu silnika w lozysku [N*m]
+    # Katy obrotu pary wzgledem pletw ogona do sweepa DATCOM [deg]; okres 90 deg
+    # (4 pletwy ogona), wiec 0..75 co 15 wystarcza.
+    roll_sweep_deg:   List[float] = field(default_factory=lambda: [0.0, 15.0, 30.0, 45.0, 60.0, 75.0])
 
 
 @dataclass
@@ -147,7 +172,8 @@ class ReactionJetsConfig:
 # Rozroznienie sluzy walidacji geometrii i czytelnosci konfiguracji; fizyka
 # znaku bierze sie z pomiaru DATCOM (patrz nizej, kontrola polozenia).
 AERO_SURFACE_CONTROL_TYPES = ("canards", "tail", "wing")
-CONTROL_TYPES = ("none", "canards", "tail", "wing", "reaction_jets")
+# canard_pair — dual-spin: para canardow na glowicy obracanej silnikiem w lozysku
+CONTROL_TYPES = ("none", "canards", "tail", "wing", "reaction_jets", "canard_pair")
 
 
 @dataclass
@@ -222,6 +248,7 @@ class RocketConfig:
     # Typ sterowania z YAML (control_type) — patrz CONTROL_TYPES
     control_type:     str                          = "none"
     reaction_jets:    Optional["ReactionJetsConfig"] = None
+    canard_pair:      Optional["CanardPairConfig"]   = None
 
 
 # ============================================================================
@@ -309,7 +336,11 @@ def load_config(yaml_path: Path) -> RocketConfig:
             cant_angle = float(cs.get("cant_angle", 0.0)),
             channel_map= cs.get("channel_map", None),
             roll_offset= float(cs.get("roll_offset", 0.0)),
+            mount      = str(cs.get("mount", "body")).strip().lower(),
         ))
+        if control[-1].mount not in ("body", "forward"):
+            raise ValueError(f"{yaml_path.name}: control_surfaces '{control[-1].name}': "
+                             f"mount={control[-1].mount!r} (dozwolone: body, forward)")
         if abs(control[-1].roll_offset % 360.0) > 1e-9:
             raise ValueError(
                 f"{yaml_path.name}: control_surfaces '{control[-1].name}': "
@@ -420,6 +451,40 @@ def load_config(yaml_path: Path) -> RocketConfig:
             ),
         )
 
+    # ---- Para canardow na glowicy dual-spin (opcjonalne) ------------- #
+    canard_pair = None
+    cp_data = data.get("canard_pair", None)
+    if cp_data is not None:
+        canard_pair = CanardPairConfig(
+            deflection_deg     = float(cp_data.get("deflection_deg", 5.0)),
+            mode               = str(cp_data.get("mode", "baseline")).strip().lower(),
+            max_deflection_deg = float(cp_data.get("max_deflection_deg", 10.0)),
+            motor_max_torque   = float(cp_data.get("motor_max_torque", 0.2)),
+            roll_sweep_deg     = [float(v) for v in cp_data.get(
+                "roll_sweep_deg", [0.0, 15.0, 30.0, 45.0, 60.0, 75.0])],
+        )
+        if canard_pair.mode not in ("baseline", "advanced"):
+            raise ValueError(f"{yaml_path.name}: canard_pair.mode={canard_pair.mode!r} "
+                             f"(dozwolone: baseline, advanced)")
+
+    # Montaz na glowicy wymaga dual-spin i polozenia PRZED lozyskiem.
+    fwd = [cs for cs in control if cs.mount == "forward"]
+    if fwd:
+        if dual_spin is None or not dual_spin.enabled:
+            raise ValueError(f"{yaml_path.name}: mount: forward wymaga sekcji dual_spin (enabled: true)")
+        for cs in fwd:
+            if cs.position + cs.root_chord > dual_spin.bearing_x:
+                raise ValueError(
+                    f"{yaml_path.name}: '{cs.name}' (x {cs.position:.3f}-"
+                    f"{cs.position + cs.root_chord:.3f} m) siega za lozysko "
+                    f"bearing_x={dual_spin.bearing_x:.3f} m — nie moze byc na glowicy.")
+    if control_type == "canard_pair":
+        if canard_pair is None:
+            raise ValueError(f"{yaml_path.name}: control_type: canard_pair wymaga sekcji canard_pair")
+        if len(fwd) != 1 or fwd[0].count != 2:
+            raise ValueError(f"{yaml_path.name}: canard_pair wymaga dokladnie jednego zestawu "
+                             f"control_surfaces z count: 2 i mount: forward")
+
     return RocketConfig(
         name              = data.get("name", yaml_path.stem),
         flight_conditions = fc,
@@ -433,6 +498,7 @@ def load_config(yaml_path: Path) -> RocketConfig:
         propulsion        = propulsion,
         control_type      = control_type,
         reaction_jets     = reaction_jets,
+        canard_pair       = canard_pair,
     )
 
 

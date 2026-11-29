@@ -25,13 +25,14 @@ Uzycie:
 
 from __future__ import annotations
 
+import copy
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from control.derivatives import PANEL_PATTERNS
+from control.derivatives import PANEL_PATTERNS, PAIR_PATTERNS
 from datcom_io.config_reader import load_config
 from datcom_io.missile_datcom_generator import (_effective_fin_sets,
                                                 generate_missile_datcom_input)
@@ -112,6 +113,56 @@ def task_ctrl(do_run: bool, case: str = CANARD_CASE):
     return decks
 
 
+def task_pair(do_run: bool, case: str):
+    """
+    Dual-spin z PARA canardow na glowicy (control_type: canard_pair).
+
+    Decki:
+      for005_nopair.dat         — kadlub + ogon (bez pary): pasywna aero
+                                  i odniesienie dla przyrostu od pary,
+      for005_pair_psiXX.dat     — para obrocona o psi wzgledem pletw ogona
+                                  (PHIF = 90+psi, 270+psi), sweep wspolnego
+                                  wychylenia d_lift (wzorzec PAIR_PATTERNS).
+    Interferencja pary z 4 pletwami ogona ma okres 90 deg, stad psi 0..75.
+    Jeden deck na kat = 12 przypadkow (baza + 11 wychylen), ponizej progu
+    ~20 przypadkow, przy ktorym DATCOM sie wywraca (patrz task_ctrl).
+    """
+    cfg = load_config(str(ROOT / "configurations" / f"{case}.yaml"))
+    if cfg.control_type != "canard_pair" or cfg.canard_pair is None:
+        raise SystemExit(f"{case}: zadanie 'pair' wymaga control_type: canard_pair")
+    sweep = getattr(cfg, "control_sweep_deg", None) or \
+        [-10.0, -8.0, -6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0, 8.0, 10.0]
+    run_dir = _runs_dir(case)
+
+    decks, outs = [], []
+    deck_np = run_dir / "for005_nopair.dat"
+    generate_missile_datcom_input(cfg, deck_np)          # bez zestawow mount: forward
+    decks.append(deck_np); outs.append(run_dir / "datcom_nopair.out")
+    print(f"[pair] bez pary (kadlub + ogon) -> {deck_np.name}")
+
+    for psi in cfg.canard_pair.roll_sweep_deg:
+        c = copy.deepcopy(cfg)
+        pair = [cs for cs in c.control_surfaces if cs.mount == "forward"][0]
+        pair.roll_offset = float(psi)
+        eff, ctrl_idx = _effective_fin_sets(c, include_forward=True)
+        ci = ctrl_idx[0]
+        cases = [{"label": f"D_LIFT DELTA={d:+.1f}",
+                  "delta": {ci: [k * d for k in PAIR_PATTERNS["d_lift"]]}}
+                 for d in sweep]
+        deck = run_dir / f"for005_pair_psi{int(round(psi)):02d}.dat"
+        generate_missile_datcom_input(c, deck, delta_cases=cases, include_forward=True)
+        decks.append(deck); outs.append(run_dir / f"datcom_pair_psi{int(round(psi)):02d}.out")
+        print(f"[pair] psi={psi:5.1f} deg: para = $FINSET{ci}, {len(cases)} przypadkow "
+              f"(+1 bazowy) -> {deck.name}")
+
+    if do_run:
+        from datcom_io.missile_datcom_runner import run_missile_datcom
+        for deck, out in zip(decks, outs):
+            run_missile_datcom(deck, run_dir, output_filename=out.name)
+            print(f"[pair] wynik: {out}")
+    return decks
+
+
 def task_gam(do_run: bool):
     """Para decków do testu A/B usuniecia GAM."""
     cfg = load_config(str(ROOT / "configurations" / f"{BASELINE_CASE}.yaml"))
@@ -148,17 +199,19 @@ def _arg_value(flag: str, default: str) -> str:
 
 def main():
     # task = pierwszy pozycyjny z {ctrl,gam,all}; reszta (np. wartosc --case) pomijana
-    pos = [a for a in sys.argv[1:] if a in ("ctrl", "gam", "all")]
+    pos = [a for a in sys.argv[1:] if a in ("ctrl", "gam", "all", "pair")]
     task = pos[0] if pos else "all"
     do_run = "--run" in sys.argv or _datcom_available()
     case = _arg_value("--case", CANARD_CASE)
 
-    if task not in ("ctrl", "gam", "all"):
+    if task not in ("ctrl", "gam", "all", "pair"):
         raise SystemExit(__doc__)
 
     print("=" * 70)
     print("DATCOM dla modulu sterowania")
     print("=" * 70)
+    if task == "pair":
+        task_pair(do_run, case)
     if task in ("ctrl", "all"):
         task_ctrl(do_run, case=case)
     if task in ("gam", "all"):
@@ -167,7 +220,7 @@ def main():
     if not do_run:
         print("\n" + "=" * 70)
         print("MissileDATCOM.exe niedostepny (Linux) — decki wygenerowane.")
-        print(f"Na Windows uruchom:  python run_control_datcom.py ctrl --case {case} --run")
+        print(f"Na Windows uruchom:  python run_control_datcom.py {task if task != 'all' else 'ctrl'} --case {case} --run")
         print("Potem zacommituj pliki datcom_*.out — reszte da sie policzyc")
         print("i sprawdzic juz bez DATCOM.")
         print("=" * 70)

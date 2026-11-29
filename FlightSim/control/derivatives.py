@@ -32,6 +32,17 @@ PANEL_PATTERNS: Dict[str, List[float]] = {
 }
 
 
+# Wzorzec wychylen PARY canardow (control_type: canard_pair), panele na
+# PHIF = (90+psi, 270+psi) — patrz missile_datcom_generator (para sterowa).
+# Konwencja DATCOM (podrecznik 3.1.7): dodatnie DELTA panelu daje UJEMNY
+# moment przechylajacy. Wychylenia o PRZECIWNYCH znakach na obu panelach
+# daja wiec sile nosna w te sama strone bez rolla; przy psi=0 i d>0 jest
+# to dodatnie CN (sila do gory, -Z), jak kanal d_pitch ukladu krzyzowego.
+PAIR_PATTERNS: Dict[str, List[float]] = {
+    "d_lift": [+1.0, -1.0],
+}
+
+
 def expected_pitch_sign(x_surface: float, xcg: float) -> float:
     """
     Oczekiwana relacja znaku miedzy pochodna momentu a sila dla powierzchni
