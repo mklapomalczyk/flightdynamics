@@ -67,7 +67,7 @@ def build_delta_cases(cfg, sweep_deg):
     return cases, ci
 
 
-def task_ctrl(do_run: bool):
+def task_ctrl(do_run: bool, case: str = CANARD_CASE):
     """
     Sweep wychylen — JEDEN DECK NA KANAL, nie jeden na wszystko.
 
@@ -76,13 +76,17 @@ def task_ctrl(do_run: bool):
     polowie przypadku 21 z 34. Podzial na kanaly daje 12 przypadkow na deck
     (baza + 11 wychylen), czyli z duzym zapasem ponizej progu, a i tak jest to
     3 uruchomienia zamiast 33.
+
+    `case` — nazwa konfiguracji (bez .yaml). Sweep deflektuje ZESTAW STEROWY
+    wskazany przez _effective_fin_sets, wiec dziala tak samo dla canardow,
+    ogona i skrzydel — rozni je tylko polozenie zestawu.
     """
-    cfg = load_config(str(ROOT / "configurations" / f"{CANARD_CASE}.yaml"))
+    cfg = load_config(str(ROOT / "configurations" / f"{case}.yaml"))
     sweep = getattr(cfg, "control_sweep_deg", None) or \
         [-10.0, -8.0, -6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0, 8.0, 10.0]
     all_cases, ci = build_delta_cases(cfg, sweep)
 
-    run_dir = _runs_dir(CANARD_CASE)
+    run_dir = _runs_dir(case)
     eff, _ = _effective_fin_sets(cfg)
     print(f"\n[ctrl] zestawy pletw (od nosa): "
           f"{[(f.name, round(f.position,3)) for f, _ in eff]}")
@@ -133,10 +137,21 @@ def task_gam(do_run: bool):
     return d_no, d_gm
 
 
+def _arg_value(flag: str, default: str) -> str:
+    """Wartosc opcji '--flag value' z sys.argv (prosty parser)."""
+    if flag in sys.argv:
+        i = sys.argv.index(flag)
+        if i + 1 < len(sys.argv):
+            return sys.argv[i + 1]
+    return default
+
+
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("-")]
-    task = args[0] if args else "all"
+    # task = pierwszy pozycyjny z {ctrl,gam,all}; reszta (np. wartosc --case) pomijana
+    pos = [a for a in sys.argv[1:] if a in ("ctrl", "gam", "all")]
+    task = pos[0] if pos else "all"
     do_run = "--run" in sys.argv or _datcom_available()
+    case = _arg_value("--case", CANARD_CASE)
 
     if task not in ("ctrl", "gam", "all"):
         raise SystemExit(__doc__)
@@ -145,14 +160,14 @@ def main():
     print("DATCOM dla modulu sterowania")
     print("=" * 70)
     if task in ("ctrl", "all"):
-        task_ctrl(do_run)
+        task_ctrl(do_run, case=case)
     if task in ("gam", "all"):
         task_gam(do_run)
 
     if not do_run:
         print("\n" + "=" * 70)
         print("MissileDATCOM.exe niedostepny (Linux) — decki wygenerowane.")
-        print("Na Windows uruchom:  python run_control_datcom.py all --run")
+        print(f"Na Windows uruchom:  python run_control_datcom.py ctrl --case {case} --run")
         print("Potem zacommituj pliki datcom_*.out — reszte da sie policzyc")
         print("i sprawdzic juz bez DATCOM.")
         print("=" * 70)
