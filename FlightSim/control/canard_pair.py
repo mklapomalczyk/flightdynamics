@@ -322,19 +322,27 @@ def _wrap(a: float) -> float:
     return float((a + np.pi) % (2.0 * np.pi) - np.pi)
 
 
-def up_angle_body(fs: FlightState) -> float:
+def vertical_reference(fs: FlightState) -> Tuple[float, float]:
     """
-    Kat kierunku "do gory" (przeciwnie do grawitacji) w plaszczyznie
-    poprzecznej ciala, w tej samej mierze co phi_rel: kierunek
-    d(theta) = R(theta) (0, 0, -1) = (0, sin theta, -cos theta).
-    Przy osi rakiety dokladnie pionowej kierunek jest nieokreslony -> 0.
+    (theta_up, s): kat kierunku "do gory" (przeciwnie do grawitacji) w
+    plaszczyznie poprzecznej ciala, w tej samej mierze co phi_rel —
+    d(theta) = R(theta) (0, 0, -1) = (0, sin theta, -cos theta) — oraz
+    s = |rzut pionu na te plaszczyzne| = cos(elewacji osi). Przy osi bliskiej
+    pionu (s -> 0) kierunek "do gory" jest nieokreslony.
     """
     from core.quaternion import quat_to_dcm
     R = quat_to_dcm(np.asarray(fs.quat, float))
     up = -R[:, 2]                                  # launch Z w dol -> gora = -Z
-    if np.hypot(up[1], up[2]) < 1e-9:
-        return 0.0
-    return float(np.arctan2(up[1], -up[2]))
+    s = float(np.hypot(up[1], up[2]))
+    if s < 1e-12:
+        return 0.0, 0.0
+    return float(np.arctan2(up[1], -up[2])), s
+
+
+def up_angle_body(fs: FlightState) -> float:
+    """Kat kierunku "do gory" w plaszczyznie poprzecznej ciala (patrz
+    vertical_reference); 0 przy osi dokladnie pionowej."""
+    return vertical_reference(fs)[0]
 
 
 class ForceDirectionCommander(Commander):
@@ -350,6 +358,12 @@ class ForceDirectionCommander(Commander):
     (ostatni czlon kompensuje tarcie lozyska ciagnace glowice za tylem).
     Wzmocnienia z pasma: Kp = Ixx_fwd*wn^2, Kd = 2*zeta*Ixx_fwd*wn.
 
+    Os blisko pionu (elewacja > 90 - min_vertical_deg): kierunek "do gory"
+    w plaszczyznie poprzecznej jest nieokreslony — sterownik tylko tlumi
+    obrot glowicy (T = -Kd*p_fwd + kompensacja tarcia), czyli trzyma jej
+    ostatnie ustawienie, zamiast gonic przeskakujacy kierunek. Uwaga: sila
+    "do gory" przy stromym torze sama obraca os w strone pionu.
+
     Kanaly: ("d_lift", "motor_torque"). d_lift = delta_deg (tryb advanced)
     albo 0 (baseline — efektor pary i tak uzywa stalego wychylenia).
     gamma_deg / delta_deg: liczba albo funkcja czasu t -> wartosc.
@@ -361,8 +375,10 @@ class ForceDirectionCommander(Commander):
     channels = PAIR_CHANNELS
 
     def __init__(self, gamma_deg, ixx_fwd: float, bandwidth_hz: float = 5.0,
-                 zeta: float = 0.7, delta_deg=None, bearing_friction: float = 0.0):
+                 zeta: float = 0.7, delta_deg=None, bearing_friction: float = 0.0,
+                 min_vertical_deg: float = 2.0):
         wn = 2.0 * np.pi * float(bandwidth_hz)
+        self.s_min = float(np.sin(np.radians(min_vertical_deg)))
         self.kp = float(ixx_fwd) * wn ** 2
         self.kd = 2.0 * float(zeta) * float(ixx_fwd) * wn
         self.gamma = gamma_deg
@@ -373,14 +389,17 @@ class ForceDirectionCommander(Commander):
     def _val(x, t):
         return float(x(t)) if callable(x) else float(x)
 
-    def errors(self, fs: FlightState) -> Tuple[float, float]:
-        """(uchyb kata [rad], zadany kat glowicy wzgledem tylu [rad])."""
-        phi_cmd = up_angle_body(fs) + np.radians(self._val(self.gamma, fs.t))
-        return _wrap(phi_cmd - fs.phi_rel), phi_cmd
+    def errors(self, fs: FlightState) -> Tuple[float, float, bool]:
+        """(uchyb kata [rad], zadany kat glowicy wzgledem tylu [rad],
+        czy odniesienie pionowe jest okreslone)."""
+        theta_up, s = vertical_reference(fs)
+        phi_cmd = theta_up + np.radians(self._val(self.gamma, fs.t))
+        return _wrap(phi_cmd - fs.phi_rel), phi_cmd, s >= self.s_min
 
     def command(self, fs: FlightState) -> ControlCommand:
-        e, _ = self.errors(fs)
-        T = self.kp * e - self.kd * fs.p_fwd - self.c_bearing * (fs.p - fs.p_fwd)
+        e, _, valid = self.errors(fs)
+        T = ((self.kp * e if valid else 0.0) - self.kd * fs.p_fwd
+             - self.c_bearing * (fs.p - fs.p_fwd))
         d = 0.0 if self.delta is None else self._val(self.delta, fs.t)
         return ControlCommand(t=fs.t, u=np.array([d, T]), channels=self.channels)
 

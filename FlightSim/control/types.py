@@ -52,6 +52,10 @@ class FlightState:
     # orientacje calkuje kwaternion); p powyzej to jej predkosc obrotowa.
     p_fwd:   float = 0.0     # predkosc obrotowa sekcji PRZEDNIEJ [rad/s]
     phi_rel: float = 0.0     # kat obrotu przodu wzgledem tylu, phi_fwd - phi_aft [rad]
+    # Orientacja ciala (sekcji tylnej): kwaternion launch -> body, jak w
+    # core/quaternion.py (v_body = quat_to_dcm(quat) @ v_launch). Potrzebny
+    # sterownikom odnoszacym sie do pionu (np. kierunek sily pary canardow).
+    quat:    Tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
 
 
 @dataclass(frozen=True)

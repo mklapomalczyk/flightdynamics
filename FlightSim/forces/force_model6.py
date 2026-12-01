@@ -370,6 +370,7 @@ class ForceModel6DOF:
                 Ixx=Ixx, Iyy=Iyy, Izz=Izz, xcg=xcg,
                 thrust=thrust, on_rail=bool(on_rail), rho=atm.density,
                 p_fwd=p_fwd, phi_rel=phi_rel,
+                quat=(float(q[0]), float(q[1]), float(q[2]), float(q[3])),
             )
             if self._n_ctrl_states > 0:
                 idx_ctrl = 16 if self._dual_spin is not None else 14   # dual-spin: p_fwd, phi_rel

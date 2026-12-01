@@ -26,6 +26,15 @@ Czesc 2 — tablica pary i efektor na wynikach DATCOM (gdy sa pliki .out):
   F) CanardPairEffector: baseline ignoruje komende (stale wychylenie),
      advanced przycina do limitu; roll -> sekcja tylna; znaki sil.
 
+Czesc 3 — silnik w lozysku, sterownik kierunku sily, zamknieta petla:
+
+  G) BearingMotorEffector (+T glowica, -T tyl, limit), odniesienie pionowe
+     (theta_up = -roll, rzut = cos elewacji), znaki regulatora PD i tryb
+     przy osi bliskiej pionu; zamknieta petla 6DOF z para POMNIEJSZONA
+     syntetycznie (x0.3 — pelna para z konfiguracji prawie zeruje zapas
+     statecznosci, patrz komunikat w tescie): sila w zadanym kierunku
+     wzgledem pionu, glowica trzyma kat, tyl nadal wiruje.
+
 Uruchomienie:  python3 tests/test_canard_pair.py
 """
 
@@ -239,6 +248,98 @@ else:
     except ValueError:
         bad = True
     check("LREF tablicy != d_ref modelu -> ValueError", bad)
+
+# ---------------------------------------------------------------------------
+print("\nG. Silnik w lozysku, sterownik kierunku sily")
+import numpy as np
+from types import SimpleNamespace
+from control.canard_pair import (BearingMotorEffector, ForceDirectionCommander,
+                                 vertical_reference)
+from control.types import FlightState as _FS
+from core.state6 import State6DOF
+
+mot = BearingMotorEffector(max_torque=0.2, channel_index=1)
+w = mot.wrench(np.array([0.0, 0.15]), _FS(t=0.0))
+check("silnik: +T na glowice (Mx_fwd), -T reakcja na tyl (M[0])",
+      w.Mx_fwd == 0.15 and w.M[0] == -0.15 and w.M[1] == 0 and w.M[2] == 0)
+check("silnik: limit momentu", mot.torque(np.array([0.0, 5.0])) == 0.2
+      and mot.torque(np.array([0.0, -5.0])) == -0.2)
+
+ok = True
+for r0 in (0.0, 30.0, -60.0):
+    st = State6DOF.initial(elevation_deg=70.0, azimuth_deg=0.0, speed_0=100.0, roll_0=r0)
+    th, sv = vertical_reference(SimpleNamespace(quat=tuple(st.quat)))
+    ok &= abs(np.degrees(th) + r0) < 1e-6 and abs(sv - np.cos(np.radians(70.0))) < 1e-9
+check("odniesienie pionowe: theta_up = -przechylenie ciala, rzut = cos(elewacji)", ok)
+
+cmd = ForceDirectionCommander(gamma_deg=30.0, ixx_fwd=0.0005, bandwidth_hz=5.0)
+q0 = tuple(State6DOF.initial(elevation_deg=70.0, azimuth_deg=0.0, speed_0=100.0).quat)
+T_e = cmd.command(_FS(t=0.0, quat=q0, phi_rel=0.0)).u[1]
+T_d = cmd.command(_FS(t=0.0, quat=q0, phi_rel=np.radians(30.0), p_fwd=2.0)).u[1]
+check("PD: glowica za katem zadanym -> T>0 (Kp*e); na kacie, wiruje +p_fwd -> T<0",
+      T_e > 0 and abs(T_e - cmd.kp * np.radians(30.0)) < 1e-9 and T_d < 0)
+qv = tuple(State6DOF.initial(elevation_deg=89.5, azimuth_deg=0.0, speed_0=100.0).quat)
+T_v = cmd.command(_FS(t=0.0, quat=qv, phi_rel=2.0, p_fwd=1.0)).u[1]
+check("os blisko pionu: tylko tlumienie obrotu glowicy (T = -Kd*p_fwd)",
+      abs(T_v + cmd.kd * 1.0) < 1e-12)
+
+# --- zamknieta petla 6DOF ---------------------------------------------------
+try:
+    with redirect_stdout(io.StringIO()):
+        from aero import get_aero_model
+        AERO = get_aero_model("rocket_70mm_cant12", method="missile_datcom", force_rerun=False)
+except Exception as exc:                                  # brak cache aero
+    AERO = None
+    print(f"  [SKIP] zamknieta petla — brak aero rocket_70mm_cant12 ({type(exc).__name__})")
+if AERO is not None and (RUN / "datcom_nopair.out").exists():
+    from control.canard_pair import PairAeroTable, build_canard_pair_control, _wrap
+    from core.solver6 import run_simulation_6dof
+    from forces.force_model6 import ForceModel6DOF, PropulsionConfig6DOF, RocketGeometry6DOF
+    from models.atmosphere import create_atmosphere
+    from models.gravity import create_gravity
+    from models.launcher import LauncherConfig
+    from models.mass6 import ConstantIxx, MassModel6DOF
+
+    GEOM = RocketGeometry6DOF.from_diameter(0.070, xcp=0.95)
+    # Para pomniejszona x0.3 (jak mniejsze canardy): PELNA para z tej konfiguracji
+    # ustawiona czolowo do przeplywu obniza Cm_alpha z ok. -59 do ok. -5 /rad
+    # (DATCOM) — przy glowicy nieruchomej w przestrzeni rakieta ustala sie na
+    # kilku stopniach alfa, a od 1 deg wychylenia koziolkuje. To cecha projektu,
+    # nie modelu; test sprawdza lancuch sterowania na stabilnym platowcu.
+    TS = PairAeroTable(psi_deg=T.psi_deg, alpha_deg=T.alpha_deg, mach=T.mach,
+                       delta_deg=T.delta_deg, psi_pas_deg=T.psi_pas_deg,
+                       passive={k: 0.3 * v for k, v in T.passive.items()},
+                       control={k: 0.3 * v for k, v in T.control.items()},
+                       xcg_ref=T.xcg_ref, S_ref=T.S_ref, d_ref=T.d_ref)
+
+    def fly_pair(gamma):
+        cs = build_canard_pair_control(cfg, GEOM, table=TS, gamma_deg=gamma)
+        mass = MassModel6DOF(m_full=3.43, m_empty=3.42, t_burn=1.0, xcg_full=0.71,
+                             xcg_empty=0.71, Iyy_full=0.532, Iyy_empty=0.532,
+                             ixx_model=ConstantIxx(0.0032))
+        fm = ForceModel6DOF(atmosphere=create_atmosphere("ISA"), mass_model=mass,
+                            aero_model=AERO, gravity=create_gravity("constant"), geometry=GEOM,
+                            propulsion=PropulsionConfig6DOF(thrust=0.0),
+                            launcher=LauncherConfig(L_rail=0.0),
+                            cfg=SimpleNamespace(dual_spin=cfg.dual_spin), control=cs)
+        st = State6DOF.initial(elevation_deg=80.0, azimuth_deg=0.0, speed_0=250.0)
+        r = run_simulation_6dof(fm, st, t_max=2.0, dt_output=0.004, z_ground=-1e9)
+        errs = [np.degrees(_wrap(r.phi_rel[i] - vertical_reference(
+                    SimpleNamespace(quat=(r.q0[i], r.q1[i], r.q2[i], r.q3[i])))[0]
+                    - np.radians(gamma))) for i in np.where(r.t > 0.5)[0]]
+        return r, np.array(errs)
+
+    rp, ep = fly_pair(+90.0)
+    rm, em = fly_pair(-90.0)
+    check("zamknieta petla: przebiegi poprawne", rp.status == "ok" and rm.status == "ok")
+    check("gamma=+90 (w prawo) -> znoszenie +Y, gamma=-90 -> -Y, symetrycznie",
+          rp.y[-1] > 10.0 and rm.y[-1] < -10.0 and abs(rp.y[-1] + rm.y[-1]) < 0.1 * rp.y[-1],
+          f"(y = {rp.y[-1]:+.2f} / {rm.y[-1]:+.2f} m)")
+    check("glowica trzyma kierunek wzgledem pionu (t>0.5 s: sr |e|<3 deg, max<10 deg)",
+          np.mean(np.abs(ep)) < 3.0 and np.max(np.abs(ep)) < 10.0,
+          f"(sr={np.mean(np.abs(ep)):.2f}, max={np.max(np.abs(ep)):.2f} deg)")
+    check("tyl nadal wiruje (|p_aft| > 8 obr/s), alfa umiarkowane (< 6 deg)",
+          abs(np.degrees(rp.p[-1]) / 360) > 8.0 and np.degrees(np.max(np.abs(rp.alpha))) < 6.0)
 
 # ---------------------------------------------------------------------------
 print("\n" + "=" * 68)
