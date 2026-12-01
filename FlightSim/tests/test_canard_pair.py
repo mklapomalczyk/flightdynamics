@@ -19,8 +19,10 @@ Czesc 2 — tablica pary i efektor na wynikach DATCOM (gdy sa pliki .out):
 
   D) PairAeroTable odtwarza przyrost DATCOM (para - bez pary) w punktach
      siatki, okres 90 deg (symetria 4 pletw ogona) i ciaglosc na granicy.
-  E) Czesc pasywna (delta = 0) przy beta = 0 = dane DATCOM; obrot calego
-     stanu lotu o 90 deg obraca wynik o 90 deg.
+  E) Czesc pasywna (delta = 0) przy beta = 0 = dane DATCOM; fizyka przy
+     slizgu (para krawedzia do przeplywu, lustro wzgledem plaszczyzny pitch,
+     okres 180 deg — nie 90 jak czesc sterujaca); obrot calego stanu lotu
+     o 90 deg obraca wynik o 90 deg.
   F) CanardPairEffector: baseline ignoruje komende (stale wychylenie),
      advanced przycina do limitu; roll -> sekcja tylna; znaki sil.
 
@@ -167,6 +169,8 @@ else:
     print("\nD. PairAeroTable — zgodnosc z DATCOM i okresowosc")
     check("siatka psi 0..90 (90 = obrocone 0), wychylenia -10..+10",
           T.psi_deg[0] == 0 and T.psi_deg[-1] == 90 and T.delta_deg[0] == -10 and T.delta_deg[-1] == 10)
+    check("siatka czesci pasywnej 0..180 (okres 180, lustro)",
+          T.psi_pas_deg[0] == 0 and T.psi_pas_deg[-1] == 180)
     ok = True
     for psi in (0, 15, 30, 45, 60, 75):
         d = datcom_delta(psi, 10.0, 0.8)
@@ -197,6 +201,19 @@ else:
 
     E = CanardPairEffector(T, S_ref=np.pi * 0.07**2 / 4, d_ref=0.070,
                            mode="baseline", fixed_deflection_deg=5.0)
+    # Fizyka czesci pasywnej przy slizgu (okres 180 deg + lustro, NIE okres 90):
+    face = E.table.passive_coeffs(0.8, np.radians(4.0), 0.0, 0.0)
+    vb = E.table.passive_coeffs(0.8, np.radians(4.0), -np.pi / 2, np.pi / 2)   # pionowa, beta>0
+    edge = E.table.passive_coeffs(0.8, np.radians(4.0), -np.pi / 2, 0.0)       # pozioma, beta>0
+    check("para pionowa przy beta>0: sila przeciw slizgowi i destabilizacja (CY<0, CLN<0)",
+          vb["CY"] < 0 and vb["CLN"] < 0 and abs(vb["CY"] + face["CN"]) < 1e-9)
+    check("para pozioma przy slizgu = krawedzia do przeplywu: < 15% sily czolowej",
+          abs(edge["CY"]) < 0.15 * face["CN"] and abs(edge["CN"]) < 1e-9)
+    m1 = E.table.passive_coeffs(0.8, np.radians(4.0), 0.0, np.radians(30.0))
+    m2 = E.table.passive_coeffs(0.8, np.radians(4.0), 0.0, np.radians(-30.0))
+    check("lustro wzgledem plaszczyzny pitch: psi -> -psi zmienia znak CY, CLN",
+          abs(m1["CN"] - m2["CN"]) < 1e-9 and abs(m1["CY"] + m2["CY"]) < 1e-9
+          and abs(m1["CLN"] + m2["CLN"]) < 1e-9)
     c1 = E.coeffs(fstate(alpha_deg=4.0, phi_deg=15.0), 5.0)
     c2 = E.coeffs(fstate(beta_deg=-4.0, phi_deg=105.0), 5.0)    # przeplyw i para obrocone o +90
     check("obrot stanu lotu (alpha->beta) i pary o 90 deg obraca wynik o 90 deg",
