@@ -1,5 +1,12 @@
 """
 MAIN_dualspin.py — symulacja 6DOF dual-spin
+
+Konfiguracje:
+  rocket_70mm_dualspin       — dual-spin bez sterowania (glowica swobodna
+                               na lozysku),
+  rocket_70mm_dualspin_pair  — control_type: canard_pair: para canardow na
+                               glowicy obracanej silnikiem w lozysku; kierunek
+                               sily wzgledem pionu zadaje GAMMA_DEG ponizej.
 """
 import sys
 import numpy as np
@@ -18,9 +25,32 @@ from core.solver6 import run_simulation_6dof
 from geo.geographic import MissionConfig
 
 # ============================================================================
-CASE_NAME    = "rocket_70mm_dualspin"
+CASE_NAME    = "rocket_70mm_dualspin_pair"
 MISSION_YAML = "missions/mission_01.yaml"
 AERO_METHOD  = "missile_datcom"
+# Aerodynamika pasywna (kadlub + ogon). None = z konfiguracji CASE_NAME.
+# Dla rocket_70mm_dualspin_pair deck pasywny jest IDENTYCZNY z
+# rocket_70mm_cant12 (para na glowicy nie wchodzi do pasywnej aero), wiec
+# mozna podac "rocket_70mm_cant12" i nie liczyc DATCOM ponownie.
+# (Wczesniej bylo tu na sztywno "rocket_70mm_baseline" — ten ma obecnie
+# zaklinowanie 0, wiec tyl w ogole sie nie krecil.)
+AERO_CASE    = None
+
+# ---- Sterowanie para canardow (control_type: canard_pair) ---------------- #
+# Kierunek sily nosnej pary wzgledem pionu [deg]: 0 = do gory, +90 = w prawo
+# (patrzac od tylu), 180 = w dol. Liczba albo funkcja czasu t -> kat.
+GAMMA_DEG    = lambda t: 0.0 if t < 3.0 else 90.0
+# Wychylenie pary [deg] w trybie advanced (w baseline: stale z konfiguracji).
+DELTA_DEG    = None
+# Pasmo regulatora kata glowicy [Hz] i tlumienie.
+HEAD_BANDWIDTH_HZ = 5.0
+HEAD_ZETA         = 0.7
+# TYLKO do testow kodu: skala sil/momentow pary (1.0 = dane DATCOM).
+# Pelna para testowa prawie zeruje zapas statecznosci (patrz
+# tests/test_canard_pair.py); 0.3 daje stabilny platowiec do sprawdzania
+# lancucha sterowania bez zmiany geometrii.
+PAIR_FORCE_SCALE  = 1.0
+T_MAX        = 120.0
 # ============================================================================
 
 print(f"Konfiguracja: {CASE_NAME}")
@@ -41,7 +71,29 @@ if ds and ds.enabled:
 mass = build_mass_model(cfg)
 prop = build_propulsion(cfg)
 geom = build_geometry(cfg)
-aero = get_aero_model("rocket_70mm_baseline", method=AERO_METHOD)
+aero = get_aero_model(AERO_CASE or CASE_NAME, method=AERO_METHOD)
+print(f"Aero pasywna: {AERO_CASE or CASE_NAME}")
+
+# ---- Sterowanie --------------------------------------------------------- #
+control = None
+if cfg.control_type == "canard_pair":
+    from control.canard_pair import (PairAeroTable, build_canard_pair_control,
+                                     build_pair_table)
+    table = build_pair_table(Path(__file__).parent / "datcom_runs" / CASE_NAME, verbose=False)
+    if PAIR_FORCE_SCALE != 1.0:
+        print(f"!!! PAIR_FORCE_SCALE = {PAIR_FORCE_SCALE} — sily pary przeskalowane (test kodu)")
+        table = PairAeroTable(
+            psi_deg=table.psi_deg, alpha_deg=table.alpha_deg, mach=table.mach,
+            delta_deg=table.delta_deg, psi_pas_deg=table.psi_pas_deg,
+            passive={k: PAIR_FORCE_SCALE * v for k, v in table.passive.items()},
+            control={k: PAIR_FORCE_SCALE * v for k, v in table.control.items()},
+            xcg_ref=table.xcg_ref, S_ref=table.S_ref, d_ref=table.d_ref)
+    control = build_canard_pair_control(cfg, geom, table=table, gamma_deg=GAMMA_DEG,
+                                        delta_deg=DELTA_DEG, bandwidth_hz=HEAD_BANDWIDTH_HZ,
+                                        zeta=HEAD_ZETA)
+    cp = cfg.canard_pair
+    print(f"Para canardow: tryb={cp.mode}  wychylenie={cp.deflection_deg} deg  "
+          f"silnik max={cp.motor_max_torque} N*m  pasmo glowicy={HEAD_BANDWIDTH_HZ} Hz")
 atm  = create_atmosphere("ISA")
 grv  = create_gravity("constant")
 
@@ -55,12 +107,13 @@ fm = ForceModel6DOF(
     geometry   = geom,
     propulsion = prop,
     cfg        = cfg,
+    control    = control,
 )
 
 result = run_simulation_6dof(
     force_model   = fm,
     initial_state = initial,
-    t_max         = 120.0,
+    t_max         = T_MAX,
     z_ground      = -1.0,
     max_step      = 0.05,
 )
@@ -76,6 +129,8 @@ print(f"  Czas lotu:    {result.t[-1]:.2f} s")
 print(f"  V_max:        {result.speed.max():.1f} m/s")
 print(f"  p_aft końc.:  {p_aft_eq:.0f} °/s  ({p_aft_eq/360:.1f} obr/s)")
 print(f"  p_fwd końc.:  {p_fwd_eq:.2f} °/s")
+print(f"  Odchylenie boczne (koniec): {result.y[-1]:+.1f} m")
+print(f"  Status:       {result.status}")
 print(f"{'='*50}")
 
 # ============================================================================
@@ -176,3 +231,47 @@ plt.savefig("simulation_dualspin.png", dpi=150, bbox_inches="tight")
 plt.show()
 plt.close()
 print("Zapisano: simulation_dualspin.png")
+
+# ============================================================================
+# Para canardow: kierunek sily wzgledem pionu (zadany vs osiagniety)
+# ============================================================================
+if control is not None:
+    from types import SimpleNamespace
+    from control.canard_pair import vertical_reference, _wrap
+    g_cmd = np.array([float(GAMMA_DEG(t)) if callable(GAMMA_DEG) else float(GAMMA_DEG)
+                      for t in result.t])
+    g_act, s_ref = [], []
+    for i in range(len(result.t)):
+        th, sv = vertical_reference(SimpleNamespace(
+            quat=(result.q0[i], result.q1[i], result.q2[i], result.q3[i])))
+        g_act.append(np.degrees(_wrap(result.phi_rel[i] - th)))
+        s_ref.append(sv)
+    g_act = np.array(g_act)
+
+    fig, axes = plt.subplots(2, 2, figsize=(13, 8))
+    fig.suptitle(f"Para canardow na glowicy — {CASE_NAME}"
+                 + (f"  [PAIR_FORCE_SCALE={PAIR_FORCE_SCALE}]" if PAIR_FORCE_SCALE != 1.0 else ""),
+                 fontsize=12, fontweight="bold")
+    ax = axes[0, 0]
+    ax.plot(result.t, g_cmd, "k--", lw=1.5, label="zadany")
+    ax.plot(result.t, g_act, "b-", lw=1.0, label="osiagniety (orientacja pary)")
+    ax.set_xlabel("Czas [s]"); ax.set_ylabel("gamma [deg]")
+    ax.set_title("Kierunek sily pary wzgledem pionu"); ax.legend(fontsize=8); ax.grid(alpha=0.3)
+    ax = axes[0, 1]
+    ax.plot(result.t, np.degrees([_wrap(np.radians(a - c)) for a, c in zip(g_act, g_cmd)]), "r-", lw=1.0)
+    ax.set_xlabel("Czas [s]"); ax.set_ylabel("[deg]")
+    ax.set_title("Uchyb kata glowicy"); ax.grid(alpha=0.3)
+    ax = axes[1, 0]
+    ax.plot(result.x, result.y, "g-", lw=1.5)
+    ax.set_xlabel("x_LF [m]"); ax.set_ylabel("y_LF [m]")
+    ax.set_title("Rzut poziomy (odchylenie boczne)"); ax.grid(alpha=0.3)
+    ax = axes[1, 1]
+    ax.plot(result.t, np.degrees(result.alpha), "b-", lw=1.2, label="alpha")
+    ax.plot(result.t, np.degrees(result.beta), "r-", lw=1.0, label="beta")
+    ax.set_xlabel("Czas [s]"); ax.set_ylabel("[deg]")
+    ax.set_title("Katy aerodynamiczne"); ax.legend(fontsize=8); ax.grid(alpha=0.3)
+    plt.tight_layout()
+    plt.savefig("simulation_dualspin_pair.png", dpi=150, bbox_inches="tight")
+    plt.show()
+    plt.close()
+    print("Zapisano: simulation_dualspin_pair.png")
