@@ -83,6 +83,11 @@ def task_ctrl(do_run: bool, case: str = CANARD_CASE):
     ogona i skrzydel — rozni je tylko polozenie zestawu.
     """
     cfg = load_config(str(ROOT / "configurations" / f"{case}.yaml"))
+    if cfg.control_type == "canard_pair":
+        # Para na glowicy dual-spin nie nalezy do sweepa ukladu krzyzowego —
+        # wlasciwy jest sweep obrotu pary (task_pair).
+        print(f"[ctrl] {case}: control_type canard_pair -> sweep pary (zadanie 'pair')")
+        return task_pair(do_run, case)
     sweep = getattr(cfg, "control_sweep_deg", None) or \
         [-10.0, -8.0, -6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0, 8.0, 10.0]
     all_cases, ci = build_delta_cases(cfg, sweep)
@@ -197,12 +202,30 @@ def _arg_value(flag: str, default: str) -> str:
     return default
 
 
+def _normalize_case(case: str) -> str:
+    """
+    Nazwa konfiguracji z --case: przyjmuje 'rocket_x', 'rocket_x.yaml' albo
+    sciezke 'configurations/rocket_x.yaml' (latwo o rozszerzenie przy
+    kopiowaniu nazwy pliku — wczesniej dawalo to 'rocket_x.yaml.yaml').
+    """
+    name = Path(case).name
+    for ext in (".yaml", ".yml"):
+        if name.lower().endswith(ext):
+            name = name[: -len(ext)]
+    if not (ROOT / "configurations" / f"{name}.yaml").exists():
+        avail = sorted(p.stem for p in (ROOT / "configurations").glob("*.yaml"))
+        raise SystemExit(f"Brak konfiguracji '{name}' w configurations/. Dostepne:\n  "
+                         + "\n  ".join(avail))
+    return name
+
+
 def main():
-    # task = pierwszy pozycyjny z {ctrl,gam,all}; reszta (np. wartosc --case) pomijana
+    # task = pierwszy pozycyjny z {ctrl,gam,all,pair}; reszta (np. wartosc --case) pomijana
     pos = [a for a in sys.argv[1:] if a in ("ctrl", "gam", "all", "pair")]
     task = pos[0] if pos else "all"
     do_run = "--run" in sys.argv or _datcom_available()
-    case = _arg_value("--case", CANARD_CASE)
+    case_given = "--case" in sys.argv
+    case = _normalize_case(_arg_value("--case", CANARD_CASE))
 
     if task not in ("ctrl", "gam", "all", "pair"):
         raise SystemExit(__doc__)
@@ -214,7 +237,9 @@ def main():
         task_pair(do_run, case)
     if task in ("ctrl", "all"):
         task_ctrl(do_run, case=case)
-    if task in ("gam", "all"):
+    # 'gam' nie zalezy od --case (zawsze baseline) — przy podanym --case
+    # domyslne 'all' nie uruchamia go, zeby nie liczyc niepotrzebnie DATCOM.
+    if task == "gam" or (task == "all" and not case_given):
         task_gam(do_run)
 
     if not do_run:
