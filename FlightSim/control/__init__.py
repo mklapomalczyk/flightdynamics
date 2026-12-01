@@ -32,6 +32,7 @@ from .jets import (JetCommander, JetEvent, JetPulseRequest, JetTickContext,
                    build_reaction_jet_system)
 from .derivatives import ControlDerivTable, PANEL_PATTERNS, fit_derivative_from_sweep
 from .system import ControlSystem, build_actuator_from_config
+from .canard_pair import CanardPairEffector, PairAeroTable, build_pair_table
 
 __all__ = [
     "ControlCommand", "ControlWrench", "FlightState",
@@ -44,4 +45,5 @@ __all__ = [
     "JetPulseRequest", "RollAwareJetCommander", "LF_DIRECTIONS",
     "ControlDerivTable", "PANEL_PATTERNS", "fit_derivative_from_sweep",
     "ControlSystem", "build_actuator_from_config",
+    "CanardPairEffector", "PairAeroTable", "build_pair_table",
 ]

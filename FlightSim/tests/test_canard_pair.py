@@ -2,8 +2,9 @@
 tests/test_canard_pair.py
 ==========================
 Dual-spin z PARA canardow na glowicy obracanej silnikiem w lozysku
-(control_type: canard_pair). Czesc 1 — konfiguracja i decki DATCOM
-(bez uruchamiania DATCOM):
+(control_type: canard_pair).
+
+Czesc 1 — konfiguracja i decki DATCOM (bez uruchamiania DATCOM):
 
   A) Konfiguracja: typ, para (count 2, mount forward), walidacja
      (forward bez dual-spin, para za lozyskiem, brak sekcji canard_pair,
@@ -13,6 +14,15 @@ Dual-spin z PARA canardow na glowicy obracanej silnikiem w lozysku
   C) Decki sweepa: para na PHIF = (90+psi, 270+psi), wzorzec wychylen
      (+d, -d) -> sila nosna w jedna strone bez rolla (konwencja DATCOM 3.1.7),
      ogon z zaklinowaniem (tyl wiruje).
+
+Czesc 2 — tablica pary i efektor na wynikach DATCOM (gdy sa pliki .out):
+
+  D) PairAeroTable odtwarza przyrost DATCOM (para - bez pary) w punktach
+     siatki, okres 90 deg (symetria 4 pletw ogona) i ciaglosc na granicy.
+  E) Czesc pasywna (delta = 0) przy beta = 0 = dane DATCOM; obrot calego
+     stanu lotu o 90 deg obraca wynik o 90 deg.
+  F) CanardPairEffector: baseline ignoruje komende (stale wychylenie),
+     advanced przycina do limitu; roll -> sekcja tylna; znaki sil.
 
 Uruchomienie:  python3 tests/test_canard_pair.py
 """
@@ -127,6 +137,91 @@ for psi in (0.0, 30.0, 75.0):
     d2 = [float(v) for v in m.group(2).strip(",").split(",")]
     check(f"psi={psi:.0f}: d_lift=+4 -> DELTA pary (+4, -4), ogon = zaklinowanie 1.2",
           d1 == [4.0, -4.0] and d2 == [1.2] * 4, f"({d1}, {d2})")
+
+# ---------------------------------------------------------------------------
+RUN = ROOT / "datcom_runs" / "rocket_70mm_dualspin_pair"
+if not (RUN / "datcom_nopair.out").exists():
+    print("\n  [SKIP] czesc 2 — brak wynikow DATCOM (run_control_datcom.py pair --run)")
+else:
+    import numpy as np
+    from control.canard_pair import (CanardPairEffector, build_pair_table,
+                                     rotate_coeffs)
+    from control.types import FlightState
+    from datcom_io.missile_datcom_reader import parse_missile_datcom_cases
+
+    with redirect_stdout(io.StringIO()):
+        T = build_pair_table(RUN)
+        nop = parse_missile_datcom_cases(RUN / "datcom_nopair.out")[0]
+
+    def datcom_delta(psi, d, M, a0=0.0):
+        with redirect_stdout(io.StringIO()):
+            gs = parse_missile_datcom_cases(RUN / f"datcom_pair_psi{psi:02d}.out")
+        g = gs[0] if d == 0 else [x for x in gs[1:] if f"DELTA={d:+.1f}" in x.cases[0].case_label][0]
+        c, b = g.get_case(M), nop.get_case(M)
+        at = lambda cc, k: float(np.interp(a0, np.asarray(cc.alpha, float), np.asarray(getattr(cc, k), float)))
+        return {k: at(c, k) - at(b, k) for k in ("CN", "CY", "CM", "CLN", "CLL")}
+
+    def close(c1, c2, tol=2e-3, keys=("CN", "CY", "CM", "CLN")):
+        return all(abs(c1[k] - c2[k]) <= tol * max(1.0, abs(c2[k])) for k in keys)
+
+    print("\nD. PairAeroTable — zgodnosc z DATCOM i okresowosc")
+    check("siatka psi 0..90 (90 = obrocone 0), wychylenia -10..+10",
+          T.psi_deg[0] == 0 and T.psi_deg[-1] == 90 and T.delta_deg[0] == -10 and T.delta_deg[-1] == 10)
+    ok = True
+    for psi in (0, 15, 30, 45, 60, 75):
+        d = datcom_delta(psi, 10.0, 0.8)
+        b = datcom_delta(psi, 0, 0.8)
+        ref = {k: d[k] - b[k] for k in d}
+        ok &= close(T.control_coeffs(0.8, np.radians(psi), 10.0), ref)
+    check("czesc sterujaca = DATCOM (para - bez pary) dla psi 0..75, M0.8, delta=10", ok)
+    ok = True
+    for psi in (15.0, 30.0, 60.0):
+        ok &= close(T.control_coeffs(0.4, np.radians(90 + psi), 10.0),
+                    rotate_coeffs(T.control_coeffs(0.4, np.radians(psi), 10.0), np.radians(90)), tol=1e-9)
+        ok &= close(T.control_coeffs(0.4, np.radians(psi - 180), 10.0),
+                    rotate_coeffs(T.control_coeffs(0.4, np.radians(psi), 10.0), np.radians(-180)), tol=1e-9)
+    check("okres 90 deg: phi_rel = k*90 + psi -> wynik obrocony o k*90", ok)
+    a = T.control_coeffs(0.4, np.radians(89.99), 10.0); b = T.control_coeffs(0.4, np.radians(90.01), 10.0)
+    check("ciaglosc na granicy 90 deg", close(a, b, tol=2e-3))
+
+    print("\nE. Czesc pasywna (delta = 0)")
+    ok = True
+    for psi in (0, 45):
+        ok &= close(T.passive_coeffs(0.4, np.radians(4.0), 0.0, np.radians(psi)),
+                    datcom_delta(psi, 0, 0.4, a0=4.0))
+    check("beta = 0: przyrost od pary przy alpha=4 = DATCOM (psi 0 i 45)", ok)
+
+    def fstate(alpha_deg=0.0, beta_deg=0.0, phi_deg=0.0, mach=0.8, q=1.0e4):
+        return FlightState(t=0.0, alpha=np.radians(alpha_deg), beta=np.radians(beta_deg),
+                           mach=mach, q_dyn=q, speed=270.0, phi_rel=np.radians(phi_deg))
+
+    E = CanardPairEffector(T, S_ref=np.pi * 0.07**2 / 4, d_ref=0.070,
+                           mode="baseline", fixed_deflection_deg=5.0)
+    c1 = E.coeffs(fstate(alpha_deg=4.0, phi_deg=15.0), 5.0)
+    c2 = E.coeffs(fstate(beta_deg=-4.0, phi_deg=105.0), 5.0)    # przeplyw i para obrocone o +90
+    check("obrot stanu lotu (alpha->beta) i pary o 90 deg obraca wynik o 90 deg",
+          close(c2, rotate_coeffs(c1, np.radians(90.0)), tol=1e-3))
+
+    print("\nF. CanardPairEffector")
+    w1 = E.wrench(np.array([0.0]), fstate(phi_deg=0.0))
+    w2 = E.wrench(np.array([8.0]), fstate(phi_deg=0.0))
+    check("baseline: stale wychylenie 5 deg niezaleznie od komendy",
+          np.allclose(w1.M, w2.M) and w1.diag["d_lift_act"] == 5.0)
+    check("delta>0 przy phi_rel=0: sila do gory (Fz<0) i nos do gory (My>0)",
+          w1.F[2] < 0 and w1.M[1] > 0)
+    check("roll pary -> sekcja tylna (M[0]); glowica bez rolla (Mx_fwd=0)",
+          w1.Mx_fwd == 0.0 and abs(w1.M[0]) > 0)
+    Ea = CanardPairEffector(T, S_ref=np.pi * 0.07**2 / 4, d_ref=0.070, mode="advanced",
+                            max_deflection_deg=10.0)
+    check("advanced: wychylenie z komendy, przyciete do limitu",
+          Ea.deflection(np.array([4.0])) == 4.0 and Ea.deflection(np.array([25.0])) == 10.0)
+    check("brak q_dyn -> zerowy wrench", np.allclose(E.wrench(np.array([0.0]), fstate(q=0.0)).M, 0))
+    try:
+        CanardPairEffector(T, S_ref=0.00385, d_ref=1.285)
+        bad = False
+    except ValueError:
+        bad = True
+    check("LREF tablicy != d_ref modelu -> ValueError", bad)
 
 # ---------------------------------------------------------------------------
 print("\n" + "=" * 68)
