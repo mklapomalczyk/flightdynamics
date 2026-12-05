@@ -541,16 +541,30 @@ class ForceModel6DOF:
 
             # --- Sekcja przednia (fwd) ---
             # Momenty: sterowanie na sekcji przedniej (ControlWrench.Mx_fwd)
-            # + tłumienie + tarcie łożyska
+            # + wlasne charakterystyki roll glowicy (tlumienie, niesymetria
+            # montazu) + tarcie łożyska. Bez komendy sterowania (Mx_fwd = 0)
+            # glowica obraca sie SWOBODNIE pod dzialaniem tylko tych momentow.
             MA_roll_canard = ctrl_Mx_fwd
+            qSd = q_dyn * self.geom.S_ref * self.geom.d_ref
 
+            # Tlumienie: bezwzgledne Clp z YAML ma pierwszenstwo; inaczej ulamek
+            # Clp calej rakiety (Clp_rad, ten sam punkt alfa/Mach).
             Clp_fwd = float(getattr(ds.forward, 'Clp', 0.0))
+            if abs(Clp_fwd) < 1e-10:
+                Clp_fwd = float(getattr(ds.forward, 'roll_damping_fraction', 0.0)) * Clp_rad
             MA_damp_fwd = 0.0
             if speed > 1.0 and abs(Clp_fwd) > 1e-10:
-                MA_damp_fwd = (Clp_fwd * (p_fwd * self.geom.d_ref / (2.0 * speed))
-                               * q_dyn * self.geom.S_ref * self.geom.d_ref)
+                MA_damp_fwd = (Clp_fwd * (p_fwd * self.geom.d_ref / (2.0 * speed)) * qSd)
 
-            M_fwd   = MA_roll_canard + MA_damp_fwd + M_bearing
+            # Niesymetria montazu glowicy: ulamek napedu rolla calej rakiety
+            # (MA_roll_cant = CLL od zaklinowania z korekta x4) + staly Cl0.
+            MA_asym_fwd = 0.0
+            if qSd > 0.0:
+                Cl_drive_rocket = MA_roll_cant / qSd
+                MA_asym_fwd = (float(getattr(ds.forward, 'roll_drive_fraction', 0.0)) * Cl_drive_rocket
+                               + float(getattr(ds.forward, 'Cl0', 0.0))) * qSd
+
+            M_fwd   = MA_roll_canard + MA_damp_fwd + MA_asym_fwd + M_bearing
             Ixx_fwd = ds.forward.Ixx
             dp_fwd_dt = M_fwd / Ixx_fwd if Ixx_fwd > 1e-10 else 0.0
 

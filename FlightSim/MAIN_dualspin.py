@@ -39,7 +39,10 @@ AERO_CASE    = None
 # ---- Sterowanie para canardow (control_type: canard_pair) ---------------- #
 # Kierunek sily nosnej pary wzgledem pionu [deg]: 0 = do gory, +90 = w prawo
 # (patrzac od tylu), 180 = w dol. Liczba albo funkcja czasu t -> kat.
-GAMMA_DEG    = lambda t: 0.0 if t < 3.0 else 90.0
+# None (albo funkcja zwracajaca None) = BRAK KOMENDY: silnik nie daje momentu,
+# glowica obraca sie swobodnie (wlasne tlumienie i niesymetria z YAML).
+# Domyslnie: glowica swobodna do t = 3 s, potem sila w prawo.
+GAMMA_DEG    = lambda t: None if t < 3.0 else 90.0
 # Wychylenie pary [deg] w trybie advanced (w baseline: stale z konfiguracji).
 DELTA_DEG    = None
 # Pasmo regulatora kata glowicy [Hz] i tlumienie.
@@ -238,8 +241,8 @@ print("Zapisano: simulation_dualspin.png")
 if control is not None:
     from types import SimpleNamespace
     from control.canard_pair import vertical_reference, _wrap
-    g_cmd = np.array([float(GAMMA_DEG(t)) if callable(GAMMA_DEG) else float(GAMMA_DEG)
-                      for t in result.t])
+    _g = [GAMMA_DEG(t) if callable(GAMMA_DEG) else GAMMA_DEG for t in result.t]
+    g_cmd = np.array([np.nan if v is None else float(v) for v in _g])   # nan = brak komendy
     g_act, s_ref = [], []
     for i in range(len(result.t)):
         th, sv = vertical_reference(SimpleNamespace(
@@ -253,7 +256,7 @@ if control is not None:
                  + (f"  [PAIR_FORCE_SCALE={PAIR_FORCE_SCALE}]" if PAIR_FORCE_SCALE != 1.0 else ""),
                  fontsize=12, fontweight="bold")
     ax = axes[0, 0]
-    ax.plot(result.t, g_cmd, "k--", lw=1.5, label="zadany")
+    ax.plot(result.t, g_cmd, "k--", lw=1.5, label="zadany (brak = glowica swobodna)")
     ax.plot(result.t, g_act, "b-", lw=1.0, label="osiagniety (orientacja pary)")
     ax.set_xlabel("Czas [s]"); ax.set_ylabel("gamma [deg]")
     ax.set_title("Kierunek sily pary wzgledem pionu"); ax.legend(fontsize=8); ax.grid(alpha=0.3)

@@ -364,6 +364,11 @@ class ForceDirectionCommander(Commander):
     ostatnie ustawienie, zamiast gonic przeskakujacy kierunek. Uwaga: sila
     "do gory" przy stromym torze sama obraca os w strone pionu.
 
+    BRAK KOMENDY: gamma_deg = None (albo funkcja zwracajaca None w danej
+    chwili) -> silnik nie daje momentu (T = 0), glowica obraca sie swobodnie
+    pod dzialaniem wlasnych momentow (tlumienie, niesymetria montazu, tarcie
+    lozyska, patrz forces/force_model6.py).
+
     Kanaly: ("d_lift", "motor_torque"). d_lift = delta_deg (tryb advanced)
     albo 0 (baseline — efektor pary i tak uzywa stalego wychylenia).
     gamma_deg / delta_deg: liczba albo funkcja czasu t -> wartosc.
@@ -387,20 +392,27 @@ class ForceDirectionCommander(Commander):
 
     @staticmethod
     def _val(x, t):
-        return float(x(t)) if callable(x) else float(x)
+        v = x(t) if callable(x) else x
+        return None if v is None else float(v)
 
     def errors(self, fs: FlightState) -> Tuple[float, float, bool]:
         """(uchyb kata [rad], zadany kat glowicy wzgledem tylu [rad],
         czy odniesienie pionowe jest okreslone)."""
         theta_up, s = vertical_reference(fs)
-        phi_cmd = theta_up + np.radians(self._val(self.gamma, fs.t))
+        g = self._val(self.gamma, fs.t)
+        if g is None:
+            return 0.0, float("nan"), False
+        phi_cmd = theta_up + np.radians(g)
         return _wrap(phi_cmd - fs.phi_rel), phi_cmd, s >= self.s_min
 
     def command(self, fs: FlightState) -> ControlCommand:
+        d = 0.0 if self.delta is None else (self._val(self.delta, fs.t) or 0.0)
+        if self._val(self.gamma, fs.t) is None:
+            # brak komendy kierunku -> silnik bez momentu, glowica swobodna
+            return ControlCommand(t=fs.t, u=np.array([d, 0.0]), channels=self.channels)
         e, _, valid = self.errors(fs)
         T = ((self.kp * e if valid else 0.0) - self.kd * fs.p_fwd
              - self.c_bearing * (fs.p - fs.p_fwd))
-        d = 0.0 if self.delta is None else self._val(self.delta, fs.t)
         return ControlCommand(t=fs.t, u=np.array([d, T]), channels=self.channels)
 
 

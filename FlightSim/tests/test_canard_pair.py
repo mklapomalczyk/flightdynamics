@@ -278,6 +278,12 @@ T_e = cmd.command(_FS(t=0.0, quat=q0, phi_rel=0.0)).u[1]
 T_d = cmd.command(_FS(t=0.0, quat=q0, phi_rel=np.radians(30.0), p_fwd=2.0)).u[1]
 check("PD: glowica za katem zadanym -> T>0 (Kp*e); na kacie, wiruje +p_fwd -> T<0",
       T_e > 0 and abs(T_e - cmd.kp * np.radians(30.0)) < 1e-9 and T_d < 0)
+cmd_free = ForceDirectionCommander(gamma_deg=lambda t: None if t < 3.0 else 90.0,
+                                   ixx_fwd=0.0005, bandwidth_hz=5.0)
+T_free = cmd_free.command(_FS(t=1.0, quat=q0, phi_rel=0.7, p_fwd=3.0)).u[1]
+T_on = cmd_free.command(_FS(t=4.0, quat=q0, phi_rel=0.7, p_fwd=3.0)).u[1]
+check("brak komendy (gamma None): silnik bez momentu -> glowica swobodna; po komendzie steruje",
+      T_free == 0.0 and T_on != 0.0)
 qv = tuple(State6DOF.initial(elevation_deg=89.5, azimuth_deg=0.0, speed_0=100.0).quat)
 T_v = cmd.command(_FS(t=0.0, quat=qv, phi_rel=2.0, p_fwd=1.0)).u[1]
 check("os blisko pionu: tylko tlumienie obrotu glowicy (T = -Kd*p_fwd)",
@@ -312,8 +318,16 @@ if AERO is not None and (RUN / "datcom_nopair.out").exists():
                        control={k: 0.3 * v for k, v in T.control.items()},
                        xcg_ref=T.xcg_ref, S_ref=T.S_ref, d_ref=T.d_ref)
 
-    def fly_pair(gamma):
-        cs = build_canard_pair_control(cfg, GEOM, table=TS, gamma_deg=gamma)
+    def fly_pair(gamma, head_asym=True):
+        # head_asym=False: bez momentu niesymetrii montazu glowicy — testy
+        # sledzenia kata sprawdzaja LANCUCH sterowania. Z niesymetria 5% z YAML
+        # regulator PD (bez czlonu calkujacego) ma uchyb ustalony
+        # ~ M_niesym / Kp, a silnik 0.2 N*m nie trzyma glowicy przy duzym q.
+        import copy as _copy
+        c = _copy.deepcopy(cfg)
+        if not head_asym:
+            c.dual_spin.forward.roll_drive_fraction = 0.0
+        cs = build_canard_pair_control(c, GEOM, table=TS, gamma_deg=gamma)
         mass = MassModel6DOF(m_full=3.43, m_empty=3.42, t_burn=1.0, xcg_full=0.71,
                              xcg_empty=0.71, Iyy_full=0.532, Iyy_empty=0.532,
                              ixx_model=ConstantIxx(0.0032))
@@ -321,16 +335,18 @@ if AERO is not None and (RUN / "datcom_nopair.out").exists():
                             aero_model=AERO, gravity=create_gravity("constant"), geometry=GEOM,
                             propulsion=PropulsionConfig6DOF(thrust=0.0),
                             launcher=LauncherConfig(L_rail=0.0),
-                            cfg=SimpleNamespace(dual_spin=cfg.dual_spin), control=cs)
+                            cfg=SimpleNamespace(dual_spin=c.dual_spin), control=cs)
         st = State6DOF.initial(elevation_deg=80.0, azimuth_deg=0.0, speed_0=250.0)
         r = run_simulation_6dof(fm, st, t_max=2.0, dt_output=0.004, z_ground=-1e9)
+        if gamma is None:
+            return r, np.array([])
         errs = [np.degrees(_wrap(r.phi_rel[i] - vertical_reference(
                     SimpleNamespace(quat=(r.q0[i], r.q1[i], r.q2[i], r.q3[i])))[0]
                     - np.radians(gamma))) for i in np.where(r.t > 0.5)[0]]
         return r, np.array(errs)
 
-    rp, ep = fly_pair(+90.0)
-    rm, em = fly_pair(-90.0)
+    rp, ep = fly_pair(+90.0, head_asym=False)
+    rm, em = fly_pair(-90.0, head_asym=False)
     check("zamknieta petla: przebiegi poprawne", rp.status == "ok" and rm.status == "ok")
     check("gamma=+90 (w prawo) -> znoszenie +Y, gamma=-90 -> -Y, symetrycznie",
           rp.y[-1] > 10.0 and rm.y[-1] < -10.0 and abs(rp.y[-1] + rm.y[-1]) < 0.1 * rp.y[-1],
@@ -340,6 +356,15 @@ if AERO is not None and (RUN / "datcom_nopair.out").exists():
           f"(sr={np.mean(np.abs(ep)):.2f}, max={np.max(np.abs(ep)):.2f} deg)")
     check("tyl nadal wiruje (|p_aft| > 8 obr/s), alfa umiarkowane (< 6 deg)",
           abs(np.degrees(rp.p[-1]) / 360) > 8.0 and np.degrees(np.max(np.abs(rp.alpha))) < 6.0)
+
+    # Glowica bez komendy: obraca sie swobodnie pod dzialaniem wlasnych
+    # momentow z YAML (niesymetria +5% napedu rakiety, tlumienie 15%) —
+    # w te sama strone co tyl, wolniej niz tyl.
+    rf, _ = fly_pair(None)
+    pa, pf = np.degrees(rf.p[-1]) / 360, np.degrees(rf.p_fwd[-1]) / 360
+    check("glowica bez komendy: obraca sie swobodnie, w strone tylu i wolniej",
+          rf.status == "ok" and np.sign(pf) == np.sign(pa) and 0.05 * abs(pa) < abs(pf) < abs(pa),
+          f"(p_aft={pa:+.2f}, p_fwd={pf:+.2f} obr/s)")
 
 # ---------------------------------------------------------------------------
 print("\n" + "=" * 68)

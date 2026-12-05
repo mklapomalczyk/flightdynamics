@@ -182,7 +182,19 @@ class DualSpinSection:
     mass: float         # [kg]
     Ixx:  float         # moment bezwładności roll [kg·m²]
     xcg:  float         # [m od nosa]
-    Clp:  float = 0.0   # tłumienie roll [1/rad] — 0 gdy brak powierzchni
+    Clp:  float = 0.0   # tłumienie roll [1/rad] (bezwzgledne; != 0 ma pierwszenstwo)
+    # Wlasne charakterystyki roll SEKCJI PRZEDNIEJ (glowicy) — uzywane tylko
+    # dla forward, wzgledem wspolczynnikow CALEJ rakiety w tym samym punkcie:
+    #   roll_damping_fraction — tlumienie glowicy = frac * Clp rakiety
+    #       (gdy Clp == 0); para canardow: ~0.15 z teorii pasowej,
+    #   roll_drive_fraction   — moment od niedokladnosci montazu = frac *
+    #       napedu rolla rakiety (CLL od zaklinowania, z korekta x4);
+    #       znak: + w te sama strone co naped tylu, - przeciwnie,
+    #   Cl0                   — dodatkowy staly wspolczynnik napedu [-]
+    #       (gdy rakieta nie ma zaklinowania, a niesymetrie trzeba zadac).
+    roll_damping_fraction: float = 0.0
+    roll_drive_fraction:   float = 0.0
+    Cl0:                   float = 0.0
 
 @dataclass
 class DualSpinConfig:
@@ -442,6 +454,9 @@ def load_config(yaml_path: Path) -> RocketConfig:
                 Ixx  = float(ds_data["forward"]["Ixx"]),
                 xcg  = float(ds_data["forward"]["xcg"]),
                 Clp  = float(ds_data["forward"].get("Clp", 0.0)),
+                roll_damping_fraction = float(ds_data["forward"].get("roll_damping_fraction", 0.0)),
+                roll_drive_fraction   = float(ds_data["forward"].get("roll_drive_fraction", 0.0)),
+                Cl0  = float(ds_data["forward"].get("Cl0", 0.0)),
             ),
             aft = DualSpinSection(
                 mass = float(ds_data["aft"]["mass"]),

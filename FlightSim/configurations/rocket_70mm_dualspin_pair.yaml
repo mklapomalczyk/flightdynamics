@@ -86,6 +86,9 @@ canard_pair:
   deflection_deg:     5.0        # [PROJ] stale wychylenie pary (baseline) [deg]
   max_deflection_deg: 10.0       # [PROJ] limit wychylenia (advanced) [deg]
   motor_max_torque:   0.2        # [PROJ][SZAC] limit momentu silnika w lozysku [N*m]
+                                 # UWAGA: silnik musi przenosic moment niesymetrii glowicy
+                                 # (roll_drive_fraction * naped rolla rakiety): przy 5% to
+                                 # ~0.2 N*m przy q=37 kPa i ~0.8 N*m przy q~100 kPa (misja 45 deg).
   # Katy obrotu pary wzgledem pletw ogona do sweepa DATCOM [deg].
   # Okres 90 deg (4 pletwy ogona), wiec 0..75 co 15 wystarcza.
   roll_sweep_deg:     [0.0, 15.0, 30.0, 45.0, 60.0, 75.0]
@@ -107,8 +110,17 @@ dual_spin:
     mass:  1.470             # [SZAC] ~35% masy calkowitej [kg]
     Ixx:   0.0005            # [SZAC] moment bezwladnosci roll glowicy z silnikiem i serwami [kg*m^2]
     xcg:   0.257             # [SZAC] srodek masy glowicy od nosa [m]
-    Clp:   0.0               # [SZAC] tlumienie roll glowicy [1/rad]; para canardow
-                             #        je wnosi — do wyznaczenia (DATCOM nie podaje go per sekcja)
+    Clp:   0.0               # tlumienie roll glowicy [1/rad] BEZWZGLEDNE; 0 -> z ulamka ponizej
+    # Wlasne charakterystyki roll glowicy, jako ulamki wspolczynnikow CALEJ
+    # rakiety w tym samym punkcie lotu (alfa, Mach):
+    roll_damping_fraction: 0.15  # [SZAC] tlumienie od pary canardow: teoria pasowa
+                                 #        daje ~15% tlumienia ogona (2 panele, mniejsze ramie)
+    roll_drive_fraction:   0.05  # [PROJ][SZAC] moment od niedokladnosci montazu glowicy:
+                                 #        5% napedu rolla rakiety (zaklinowanie, korekta x4);
+                                 #        znak + = w te sama strone co tyl, - = przeciwnie
+    Cl0:                   0.0   # dodatkowy staly wsp. napedu [-] (gdy brak zaklinowania)
+    # Bez komendy kierunku (GAMMA = None) silnik nie daje momentu i glowica
+    # obraca sie swobodnie pod dzialaniem powyzszych momentow i tarcia lozyska.
 
   # Sekcja tylna (0.514 -> 1.285 m): kadlub, silnik rakietowy, stateczniki.
   aft:

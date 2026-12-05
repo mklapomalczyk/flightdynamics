@@ -18,6 +18,9 @@ Sprawdzane na poziomie POCHODNYCH (zamrozony stan) i krotkiej symulacji:
      p_fwd i phi_rel.
   F) Symulacja: phi_rel = calka (p_fwd - p), stany aktuatora czytane z
      wlasciwego indeksu.
+  G) Wlasne charakterystyki roll glowicy: tlumienie jako ulamek Clp rakiety
+     (bezwzgledne Clp ma pierwszenstwo), moment od niesymetrii montazu =
+     ulamek napedu rolla rakiety (zaklinowanie z korekta x4) + Cl0.
 
 Uruchomienie:  python3 tests/test_dual_spin.py
 """
@@ -63,14 +66,15 @@ def check(name, cond, extra=""):
 IXX_FWD, IXX_AFT = 0.0005, 0.0027          # suma = 0.0032 = Ixx modelu masy
 
 
-def make_model(dual=True, friction=0.0, control=None):
+def make_model(dual=True, friction=0.0, control=None, fwd_kw=None):
     aero = demo_aero(with_roll_damping=True, with_fin_cant=False)
     aero.CLL_table = 0.004 * np.ones_like(aero.CN_table)
     cfg = None
     if dual:
         ds = DualSpinConfig(
             enabled=True, bearing_x=0.514, bearing_friction=friction,
-            forward=DualSpinSection(mass=1.47, Ixx=IXX_FWD, xcg=0.257, Clp=0.0),
+            forward=DualSpinSection(mass=1.47, Ixx=IXX_FWD, xcg=0.257,
+                                    **({"Clp": 0.0} | (fwd_kw or {}))),
             aft=DualSpinSection(mass=2.73, Ixx=IXX_AFT, xcg=0.90, Clp=0.0))
         cfg = SimpleNamespace(dual_spin=ds)
     mass = MassModel6DOF(m_full=4.2, m_empty=4.19, t_burn=1.0,
@@ -216,6 +220,36 @@ res2 = run_simulation_6dof(make_model(dual=True, control=cs), st0,
 check("dual-spin + serwo 2. rzedu: wychylenie czytane z indeksu 16",
       res2.status == "ok" and abs(res2.d_pitch_act[-1] - 3.0) < 0.05,
       f"(d_pitch_act={res2.d_pitch_act[-1]:.3f})")
+
+# ---------------------------------------------------------------------------
+print("\nG. Wlasne charakterystyki roll glowicy")
+from forces.force_model6 import CLL_CANT_CAL_SCALE
+
+
+def dpf(p_fwd, p=0.0, **fwd):
+    return make_model(dual=True, fwd_kw=fwd).derivatives(
+        0.0, state_vec(p=p, p_fwd=p_fwd))[IDX_PFWD]
+
+
+d0, d1, d2 = dpf(20.0), dpf(20.0, roll_damping_fraction=0.1), dpf(20.0, roll_damping_fraction=0.2)
+check("tlumienie glowicy: przeciwne do p_fwd i liniowe w ulamku",
+      d1 < d0 and abs((d2 - d0) - 2.0 * (d1 - d0)) < 1e-9 * abs(d1 - d0))
+check("bezwzgledne Clp ma pierwszenstwo przed ulamkiem",
+      abs(dpf(20.0, Clp=-0.5, roll_damping_fraction=0.9) - dpf(20.0, Clp=-0.5)) < 1e-12)
+
+# moment zaklinowania rakiety z rownania tylu (p = p_fwd = 0, bez tarcia i sterowania)
+x0 = state_vec(p=0.0, p_fwd=0.0)
+M_cant = IXX_AFT * make_model(dual=True).derivatives(0.0, x0)[10]
+M_f = IXX_FWD * make_model(dual=True, fwd_kw={"roll_drive_fraction": 0.05}).derivatives(0.0, x0)[IDX_PFWD]
+check("niesymetria montazu: moment glowicy = 5% momentu zaklinowania rakiety",
+      abs(M_cant) > 0 and abs(M_f - 0.05 * M_cant) < 1e-12 * abs(M_cant), f"({M_f:.3e} vs {0.05*M_cant:.3e})")
+M_n = IXX_FWD * make_model(dual=True, fwd_kw={"roll_drive_fraction": -0.05}).derivatives(0.0, x0)[IDX_PFWD]
+check("ujemny ulamek -> moment przeciwny do napedu tylu", abs(M_n + M_f) < 1e-12)
+qSd = M_cant / (0.004 * CLL_CANT_CAL_SCALE)        # CLL_table = 0.004 w make_model
+M_c = IXX_FWD * make_model(dual=True, fwd_kw={"Cl0": 0.002}).derivatives(0.0, x0)[IDX_PFWD]
+check("staly Cl0 glowicy: moment = Cl0 * q*S*d", abs(M_c - 0.002 * qSd) < 1e-9 * abs(M_c))
+check("bez ustawien glowicy: brak wlasnych momentow (jak wczesniej)",
+      abs(make_model(dual=True).derivatives(0.0, x0)[IDX_PFWD]) < 1e-15)
 
 # ---------------------------------------------------------------------------
 print("\n" + "=" * 68)
