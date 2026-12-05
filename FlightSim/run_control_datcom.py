@@ -88,6 +88,9 @@ def task_ctrl(do_run: bool, case: str = CANARD_CASE):
         # wlasciwy jest sweep obrotu pary (task_pair).
         print(f"[ctrl] {case}: control_type canard_pair -> sweep pary (zadanie 'pair')")
         return task_pair(do_run, case)
+    if cfg.control_type == "movable_nose":
+        print(f"[ctrl] {case}: control_type movable_nose -> sam nos (zadanie 'nose')")
+        return task_nose(do_run, case)
     sweep = getattr(cfg, "control_sweep_deg", None) or \
         [-10.0, -8.0, -6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0, 8.0, 10.0]
     all_cases, ci = build_delta_cases(cfg, sweep)
@@ -168,6 +171,29 @@ def task_pair(do_run: bool, case: str):
     return decks
 
 
+def task_nose(do_run: bool, case: str):
+    """
+    Ruchomy nos (control_type: movable_nose): deck SAMEGO NOSA w sweepie kata
+    natarcia (DATCOM 97 nie opisuje nosa wygietego — patrz
+    control/movable_nose.py). Jeden przebieg: for005_nose.dat -> datcom_nose.out.
+    """
+    cfg = load_config(str(ROOT / "configurations" / f"{case}.yaml"))
+    if cfg.control_type != "movable_nose" or cfg.movable_nose is None:
+        raise SystemExit(f"{case}: zadanie 'nose' wymaga control_type: movable_nose")
+    from datcom_io.missile_datcom_generator import generate_nose_alone_input
+    run_dir = _runs_dir(case)
+    deck = run_dir / "for005_nose.dat"
+    generate_nose_alone_input(cfg, deck)
+    print(f"[nose] sam nos (przegub x={cfg.movable_nose.hinge_x:.3f} m), alfa "
+          f"{cfg.movable_nose.alpha_sweep_deg[0]:.0f}..{cfg.movable_nose.alpha_sweep_deg[-1]:.0f} deg "
+          f"-> {deck.name}")
+    if do_run:
+        from datcom_io.missile_datcom_runner import run_missile_datcom
+        run_missile_datcom(deck, run_dir, output_filename="datcom_nose.out")
+        print(f"[nose] wynik: {run_dir / 'datcom_nose.out'}")
+    return [deck]
+
+
 def task_gam(do_run: bool):
     """Para decków do testu A/B usuniecia GAM."""
     cfg = load_config(str(ROOT / "configurations" / f"{BASELINE_CASE}.yaml"))
@@ -221,13 +247,13 @@ def _normalize_case(case: str) -> str:
 
 def main():
     # task = pierwszy pozycyjny z {ctrl,gam,all,pair}; reszta (np. wartosc --case) pomijana
-    pos = [a for a in sys.argv[1:] if a in ("ctrl", "gam", "all", "pair")]
+    pos = [a for a in sys.argv[1:] if a in ("ctrl", "gam", "all", "pair", "nose")]
     task = pos[0] if pos else "all"
     do_run = "--run" in sys.argv or _datcom_available()
     case_given = "--case" in sys.argv
     case = _normalize_case(_arg_value("--case", CANARD_CASE))
 
-    if task not in ("ctrl", "gam", "all", "pair"):
+    if task not in ("ctrl", "gam", "all", "pair", "nose"):
         raise SystemExit(__doc__)
 
     print("=" * 70)
@@ -235,6 +261,8 @@ def main():
     print("=" * 70)
     if task == "pair":
         task_pair(do_run, case)
+    if task == "nose":
+        task_nose(do_run, case)
     if task in ("ctrl", "all"):
         task_ctrl(do_run, case=case)
     # 'gam' nie zalezy od --case (zawsze baseline) — przy podanym --case

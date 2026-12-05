@@ -470,4 +470,62 @@ def generate_missile_datcom_input(
     return output_path
 
 
+def generate_nose_alone_input(cfg: RocketConfig, output_path: str | Path,
+                              mach_list: list[float] | None = None,
+                              alpha_list: list[float] | None = None,
+                              hinge_x: float | None = None) -> Path:
+    """
+    Deck DATCOM dla SAMEGO NOSA (ruchomy nos, control_type: movable_nose).
+
+    DATCOM 97 nie opisuje nosa wygietego wzgledem kadluba ($AXIBOD/$ELLBOD
+    maja przekroje zawsze na osi), wiec nos liczymy jako osobna bryle w sweepie
+    kata natarcia: nos wychylony o delta przy alfa rakiety "widzi" lokalny kat
+    alfa+delta (control/movable_nose.py). Deck:
+      * $AXIBOD tylko nos (TNOSE, LNOSE = podstawa nosa = przegub, DNOSE);
+        bez LCENTR/LAFT — podrecznik: "not all three body sections need to
+        exist" — i BEZ DEXIT, czyli bez oporu dennego (podstawa nosa nie jest
+        dnem, przylega do kadluba),
+      * $REFQ XCG = przegub -> CM wzgledem przegubu; SREF/LREF jak caly model
+        (pole przekroju i srednica kadluba),
+      * bez pletw.
+    """
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    mach_list = mach_list if mach_list is not None else cfg.flight_conditions.mach
+    mn = getattr(cfg, "movable_nose", None)
+    if alpha_list is None:
+        alpha_list = mn.alpha_sweep_deg if mn is not None else [0.0, 4.0, 8.0, 12.0, 16.0, 20.0]
+    d = cfg.body.diameter
+    l_N = cfg.body.nose.length
+    xh = hinge_x if hinge_x is not None else (mn.hinge_x if mn is not None and mn.hinge_x else l_N)
+    S = 3.14159265 * (d / 2) ** 2
+    nose_type = cfg.body.nose.type.upper()
+    if nose_type not in ("OGIVE", "CONE", "POWER", "HAACK", "KARMAN"):
+        nose_type = "OGIVE"
+
+    lines = ["DIM M", ""]
+    lines.append(f" $FLTCON  NALPHA={len(alpha_list)}.,NMACH={len(mach_list)}.,")
+    lines.extend(_wrap_namelist_array("MACH", mach_list, lambda m: f"{m:.4f}", "          "))
+    al = _wrap_namelist_array("ALPHA", alpha_list, lambda a: f"{a:.1f}", "          ")
+    al[-1] += "$"
+    lines.extend(al)
+    lines.append("")
+    lines.append(f" $REFQ    XCG={xh:.4f},")
+    lines.append(f"          SREF={S:.7f},")
+    lines.append(f"          LREF={d:.4f},")
+    lines.append(f"          RHR=0.,$")
+    lines.append("")
+    lines.append(f" $AXIBOD  X0=0.00,")
+    lines.append(f"          TNOSE={nose_type},")
+    lines.append(f"          LNOSE={l_N:.4f},")
+    lines.append(f"          DNOSE={d:.4f},")
+    lines.append(f"          BNOSE=0.0,")
+    lines.append(f"          TRUNC=.FALSE.,$")
+    lines.append("")
+    lines.append("CASEID MOVABLE NOSE ALONE (CM ABOUT HINGE)")
+    lines.append("PART")
+    lines.append("NEXT CASE")
+    output_path.write_text("\n".join(lines), encoding="ascii")
+    print(f"[MissileDatcom] Wygenerowano (sam nos): {output_path}")
+    return output_path
 

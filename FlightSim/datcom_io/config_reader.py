@@ -173,7 +173,25 @@ class ReactionJetsConfig:
 # znaku bierze sie z pomiaru DATCOM (patrz nizej, kontrola polozenia).
 AERO_SURFACE_CONTROL_TYPES = ("canards", "tail", "wing")
 # canard_pair — dual-spin: para canardow na glowicy obracanej silnikiem w lozysku
-CONTROL_TYPES = ("none", "canards", "tail", "wing", "reaction_jets", "canard_pair")
+# movable_nose — ruchomy nos (przegub na podstawie nosa, wychylenie pitch/yaw)
+CONTROL_TYPES = ("none", "canards", "tail", "wing", "reaction_jets", "canard_pair",
+                 "movable_nose")
+
+
+@dataclass
+class MovableNoseConfig:
+    """
+    Ruchomy nos (control_type: movable_nose): nos wychylany wzgledem kadluba
+    na przegubie dwuosiowym (pitch i yaw). Wspolczynniki z DATCOM dla SAMEGO
+    nosa w sweepie kata natarcia (DATCOM 97 nie opisuje nosa wygietego —
+    przekroje kadluba zawsze sa na osi), patrz control/movable_nose.py.
+    """
+    hinge_x:            Optional[float] = None   # polozenie przegubu od nosa [m]; None = podstawa nosa
+    max_deflection_deg: float = 10.0             # limit wychylenia (stozek, oba kierunki) [deg]
+    # Siatka lokalnego kata natarcia nosa dla DATCOM [deg] (nos osiowosymetryczny,
+    # wystarcza alfa >= 0; zakres do |alfa rakiety| + max wychylenia z zapasem).
+    alpha_sweep_deg: List[float] = field(default_factory=lambda: [
+        0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0])
 
 
 @dataclass
@@ -261,6 +279,7 @@ class RocketConfig:
     control_type:     str                          = "none"
     reaction_jets:    Optional["ReactionJetsConfig"] = None
     canard_pair:      Optional["CanardPairConfig"]   = None
+    movable_nose:     Optional["MovableNoseConfig"]  = None
 
 
 # ============================================================================
@@ -482,6 +501,28 @@ def load_config(yaml_path: Path) -> RocketConfig:
             raise ValueError(f"{yaml_path.name}: canard_pair.mode={canard_pair.mode!r} "
                              f"(dozwolone: baseline, advanced)")
 
+    # ---- Ruchomy nos (opcjonalne) -------------------------------------- #
+    movable_nose = None
+    mn_data = data.get("movable_nose", None)
+    if mn_data is not None:
+        hx = mn_data.get("hinge_x", None)
+        movable_nose = MovableNoseConfig(
+            hinge_x            = float(hx) if hx is not None else float(body.nose.length),
+            max_deflection_deg = float(mn_data.get("max_deflection_deg", 10.0)),
+            alpha_sweep_deg    = [float(a) for a in mn_data.get(
+                "alpha_sweep_deg", MovableNoseConfig().alpha_sweep_deg)],
+        )
+        if abs(movable_nose.hinge_x - body.nose.length) > 1e-6:
+            raise ValueError(
+                f"{yaml_path.name}: movable_nose.hinge_x={movable_nose.hinge_x} — obslugiwany "
+                f"jest tylko przegub na podstawie nosa (x = {body.nose.length}); nos czesciowo "
+                f"sztywny wymaga innego decka DATCOM.")
+        if min(movable_nose.alpha_sweep_deg) < 0 or len(movable_nose.alpha_sweep_deg) > 20:
+            raise ValueError(f"{yaml_path.name}: movable_nose.alpha_sweep_deg: wartosci >= 0, "
+                             f"najwyzej 20 (limit DATCOM)")
+    if control_type == "movable_nose" and movable_nose is None:
+        raise ValueError(f"{yaml_path.name}: control_type: movable_nose wymaga sekcji movable_nose")
+
     # Montaz na glowicy wymaga dual-spin i polozenia PRZED lozyskiem.
     fwd = [cs for cs in control if cs.mount == "forward"]
     if fwd:
@@ -514,6 +555,7 @@ def load_config(yaml_path: Path) -> RocketConfig:
         control_type      = control_type,
         reaction_jets     = reaction_jets,
         canard_pair       = canard_pair,
+        movable_nose      = movable_nose,
     )
 
 
