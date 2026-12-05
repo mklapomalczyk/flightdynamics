@@ -85,10 +85,11 @@ canard_pair:
   mode:               baseline   # baseline | advanced
   deflection_deg:     5.0        # [PROJ] stale wychylenie pary (baseline) [deg]
   max_deflection_deg: 10.0       # [PROJ] limit wychylenia (advanced) [deg]
-  motor_max_torque:   0.2        # [PROJ][SZAC] limit momentu silnika w lozysku [N*m]
-                                 # UWAGA: silnik musi przenosic moment niesymetrii glowicy
+  motor_max_torque:   1.0        # [PROJ][SZAC] limit momentu silnika w lozysku [N*m]
+                                 # Dobor: silnik musi przenosic moment niesymetrii glowicy
                                  # (roll_drive_fraction * naped rolla rakiety): przy 5% to
-                                 # ~0.2 N*m przy q=37 kPa i ~0.8 N*m przy q~100 kPa (misja 45 deg).
+                                 # ~0.2 N*m przy q=37 kPa i ~0.8 N*m przy q~100 kPa (misja 45 deg);
+                                 # przy 0.2 N*m glowica wyslizguje sie przy duzym q.
   # Katy obrotu pary wzgledem pletw ogona do sweepa DATCOM [deg].
   # Okres 90 deg (4 pletwy ogona), wiec 0..75 co 15 wystarcza.
   roll_sweep_deg:     [0.0, 15.0, 30.0, 45.0, 60.0, 75.0]

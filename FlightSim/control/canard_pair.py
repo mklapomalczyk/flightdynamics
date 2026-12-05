@@ -353,10 +353,22 @@ class ForceDirectionCommander(Commander):
     Zadany kat glowicy wzgledem tylu: phi_cmd = theta_up + gamma (theta_up =
     kierunek pionu w ukladzie ciala). Uchyb e = phi_cmd - phi_rel zmienia sie
     jak de/dt ~ -p_fwd (pion obraca sie w ukladzie ciala razem z wirujacym
-    tylem, co znosi sie w phi_rel), wiec regulator PD:
-        T = Kp*e - Kd*p_fwd - c_lozyska*(p - p_fwd)
+    tylem, co znosi sie w phi_rel), wiec regulator PID:
+        T = Kp*e + Ki*I - Kd*p_fwd - c_lozyska*(p - p_fwd),   dI/dt = e
     (ostatni czlon kompensuje tarcie lozyska ciagnace glowice za tylem).
-    Wzmocnienia z pasma: Kp = Ixx_fwd*wn^2, Kd = 2*zeta*Ixx_fwd*wn.
+    Calka I (stan wlasny sterownika w wektorze solvera) usuwa uchyb ustalony
+    od stalych momentow na glowicy — niesymetria montazu, tarcie — ktore bez
+    niej dawaly uchyb ~ M / Kp (dziesiatki stopni przy duzym q).
+
+    Wzmocnienia z pasma (obiekt Ixx_fwd * s^2, bieguny zamknietej petli
+    (s + w)(s^2 + 2 zeta w s + w^2), w = 2 pi bandwidth_hz):
+        Kd = J (2 zeta + 1) w,   Kp = J (2 zeta + 1) w^2,   Ki = J w^3.
+    integral=False: dawny PD, Kp = J w^2, Kd = 2 zeta J w.
+
+    Anti-windup: calka stoi, gdy moment przed przycieciem przekracza limit
+    silnika (torque_limit) w tym samym kierunku co uchyb. Brak komendy:
+    calka wygasa (stala reset_tau_s). Os blisko pionu: calka stoi, a jej
+    wklad dalej kompensuje zaklocenie.
 
     Os blisko pionu (elewacja > 90 - min_vertical_deg): kierunek "do gory"
     w plaszczyznie poprzecznej jest nieokreslony — sterownik tylko tlumi
@@ -381,11 +393,23 @@ class ForceDirectionCommander(Commander):
 
     def __init__(self, gamma_deg, ixx_fwd: float, bandwidth_hz: float = 5.0,
                  zeta: float = 0.7, delta_deg=None, bearing_friction: float = 0.0,
-                 min_vertical_deg: float = 2.0):
+                 min_vertical_deg: float = 2.0, integral: bool = True,
+                 torque_limit: Optional[float] = None, reset_tau_s: float = 0.05):
         wn = 2.0 * np.pi * float(bandwidth_hz)
+        J = float(ixx_fwd)
         self.s_min = float(np.sin(np.radians(min_vertical_deg)))
-        self.kp = float(ixx_fwd) * wn ** 2
-        self.kd = 2.0 * float(zeta) * float(ixx_fwd) * wn
+        self.integral = bool(integral)
+        if self.integral:
+            self.kd = J * (2.0 * zeta + 1.0) * wn
+            self.kp = J * (2.0 * zeta + 1.0) * wn ** 2
+            self.ki = J * wn ** 3
+        else:
+            self.kp = J * wn ** 2
+            self.kd = 2.0 * float(zeta) * J * wn
+            self.ki = 0.0
+        self.n_states = 1 if self.integral else 0
+        self.torque_limit = None if torque_limit is None else float(torque_limit)
+        self.reset_tau = float(reset_tau_s)
         self.gamma = gamma_deg
         self.delta = delta_deg
         self.c_bearing = float(bearing_friction)
@@ -405,21 +429,50 @@ class ForceDirectionCommander(Commander):
         phi_cmd = theta_up + np.radians(g)
         return _wrap(phi_cmd - fs.phi_rel), phi_cmd, s >= self.s_min
 
-    def command(self, fs: FlightState) -> ControlCommand:
-        d = 0.0 if self.delta is None else (self._val(self.delta, fs.t) or 0.0)
+    def _torque(self, fs: FlightState, I: float):
+        """(moment przed przycieciem [N*m], uchyb [rad], odniesienie OK);
+        None gdy brak komendy kierunku."""
         if self._val(self.gamma, fs.t) is None:
-            # brak komendy kierunku -> silnik bez momentu, glowica swobodna
-            return ControlCommand(t=fs.t, u=np.array([d, 0.0]), channels=self.channels)
+            return None
         e, _, valid = self.errors(fs)
-        T = ((self.kp * e if valid else 0.0) - self.kd * fs.p_fwd
+        T = ((self.kp * e if valid else 0.0) + self.ki * I - self.kd * fs.p_fwd
              - self.c_bearing * (fs.p - fs.p_fwd))
+        return T, e, valid
+
+    @staticmethod
+    def _I(xc) -> float:
+        return float(xc[0]) if xc is not None and len(xc) > 0 else 0.0
+
+    def command_state(self, fs: FlightState, xc) -> ControlCommand:
+        d = 0.0 if self.delta is None else (self._val(self.delta, fs.t) or 0.0)
+        r = self._torque(fs, self._I(xc) if self.integral else 0.0)
+        T = 0.0 if r is None else r[0]      # brak komendy -> glowica swobodna
         return ControlCommand(t=fs.t, u=np.array([d, T]), channels=self.channels)
+
+    def command(self, fs: FlightState) -> ControlCommand:
+        """Bez stanow (np. wywolanie poza solverem): calka = 0."""
+        return self.command_state(fs, None)
+
+    def state_derivatives(self, fs: FlightState, xc) -> np.ndarray:
+        if not self.integral:
+            return np.zeros(0)
+        I = self._I(xc)
+        r = self._torque(fs, I)
+        if r is None:                        # brak komendy: calka wygasa
+            return np.array([-I / self.reset_tau])
+        T, e, valid = r
+        if not valid:                        # pion nieokreslony: calka stoi
+            return np.array([0.0])
+        if (self.torque_limit is not None and abs(T) >= self.torque_limit
+                and np.sign(T) == np.sign(e)):
+            return np.array([0.0])           # anti-windup: silnik nasycony
+        return np.array([e])
 
 
 def build_canard_pair_control(cfg, geom, table: Optional[PairAeroTable] = None,
                               gamma_deg=0.0, delta_deg=None,
                               bandwidth_hz: float = 5.0, zeta: float = 0.7,
-                              run_dir=None):
+                              run_dir=None, integral: bool = True):
     """
     ControlSystem dla control_type: canard_pair z konfiguracji:
       CanardPairEffector (tryb, stale/max wychylenie z sekcji canard_pair),
@@ -442,5 +495,6 @@ def build_canard_pair_control(cfg, geom, table: Optional[PairAeroTable] = None,
     cmd = ForceDirectionCommander(
         gamma_deg, ixx_fwd=ds.forward.Ixx, bandwidth_hz=bandwidth_hz, zeta=zeta,
         delta_deg=delta_deg if cp.mode == "advanced" else None,
-        bearing_friction=ds.bearing_friction)
+        bearing_friction=ds.bearing_friction, integral=integral,
+        torque_limit=cp.motor_max_torque)
     return ControlSystem(cmd, PassthroughActuator(), [pair, motor])

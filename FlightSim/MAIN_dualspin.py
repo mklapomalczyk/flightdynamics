@@ -48,6 +48,9 @@ DELTA_DEG    = None
 # Pasmo regulatora kata glowicy [Hz] i tlumienie.
 HEAD_BANDWIDTH_HZ = 5.0
 HEAD_ZETA         = 0.7
+# Regulator kata glowicy: True = PID (calka usuwa uchyb od niesymetrii montazu
+# i tarcia), False = PD (uchyb ustalony ~ M_niesym / Kp).
+HEAD_INTEGRAL     = True
 # TYLKO do testow kodu: skala sil/momentow pary (1.0 = dane DATCOM).
 # Pelna para testowa prawie zeruje zapas statecznosci (patrz
 # tests/test_canard_pair.py); 0.3 daje stabilny platowiec do sprawdzania
@@ -93,10 +96,11 @@ if cfg.control_type == "canard_pair":
             xcg_ref=table.xcg_ref, S_ref=table.S_ref, d_ref=table.d_ref)
     control = build_canard_pair_control(cfg, geom, table=table, gamma_deg=GAMMA_DEG,
                                         delta_deg=DELTA_DEG, bandwidth_hz=HEAD_BANDWIDTH_HZ,
-                                        zeta=HEAD_ZETA)
+                                        zeta=HEAD_ZETA, integral=HEAD_INTEGRAL)
     cp = cfg.canard_pair
     print(f"Para canardow: tryb={cp.mode}  wychylenie={cp.deflection_deg} deg  "
-          f"silnik max={cp.motor_max_torque} N*m  pasmo glowicy={HEAD_BANDWIDTH_HZ} Hz")
+          f"silnik max={cp.motor_max_torque} N*m  pasmo glowicy={HEAD_BANDWIDTH_HZ} Hz  "
+          f"regulator={'PID' if HEAD_INTEGRAL else 'PD'}")
 atm  = create_atmosphere("ISA")
 grv  = create_gravity("constant")
 
@@ -264,6 +268,10 @@ if control is not None:
     ax.plot(result.t, np.degrees([_wrap(np.radians(a - c)) for a, c in zip(g_act, g_cmd)]), "r-", lw=1.0)
     ax.set_xlabel("Czas [s]"); ax.set_ylabel("[deg]")
     ax.set_title("Uchyb kata glowicy"); ax.grid(alpha=0.3)
+    if result.cmd_states.shape[0] > 0:
+        ax2 = ax.twinx()
+        ax2.plot(result.t, control.commander.ki * result.cmd_states[0], "g-", lw=1.0)
+        ax2.set_ylabel("Ki*I — oszacowanie zaklocenia [N*m]", color="g")
     ax = axes[1, 0]
     ax.plot(result.x, result.y, "g-", lw=1.5)
     ax.set_xlabel("x_LF [m]"); ax.set_ylabel("y_LF [m]")

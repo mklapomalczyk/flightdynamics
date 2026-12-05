@@ -503,7 +503,11 @@ class ForceModel6DOF:
                 "M_thrust_yaw":   M_thrust_yaw,
                 "MX": MX, "MY": MY, "MZ": MZ,
                 **(ctrl_diag or {}),
-                **(_ctrl_xa_to_rates(_ctrl_xa, self._n_ctrl_states)),
+                # predkosci serw: tylko czesc aktuatora (za stanami sterownika)
+                **(_ctrl_xa_to_rates(
+                    None if _ctrl_xa is None else
+                    _ctrl_xa[int(getattr(self.control, "n_commander_states", 0) or 0):],
+                    self._n_ctrl_states - int(getattr(self.control, "n_commander_states", 0) or 0))),
             })
 
         # ---- Dual-spin — równania dp_aft_dt i dp_fwd_dt ---------------- #

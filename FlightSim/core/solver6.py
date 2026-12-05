@@ -47,7 +47,9 @@ def run_simulation_6dof(
     x0 = initial_state.to_numpy(include_rail=True, include_pfwd=_dual_spin_active)
     _n_ctrl = int(getattr(force_model, "_n_ctrl_states", 0))
     if _n_ctrl > 0:
-        ctrl_x0 = force_model.control.actuator.initial_state()
+        _ctl = force_model.control
+        ctrl_x0 = (_ctl.initial_state() if hasattr(_ctl, "initial_state")
+                   else _ctl.actuator.initial_state())
         x0 = np.append(x0, ctrl_x0)
     if _dual_spin_active:
         rtol = max(rtol, 1e-4)
@@ -201,9 +203,12 @@ def run_simulation_6dof(
     ctrl_idx = 0
     if _n_ctrl > 0:
         ctrl_idx = 16 if _dual_spin_active else 14   # dual-spin: p_fwd, phi_rel
+    # Stany sterownika (np. calka PID) leza PRZED stanami aktuatora.
+    n_cmd = int(getattr(getattr(force_model, "control", None), "n_commander_states", 0) or 0)
     res = SimResult6DOF.from_raw(res_t, y, status=sim_status,
-                                 ctrl_idx=ctrl_idx,
-                                 dual_spin=_dual_spin_active)
+                                 ctrl_idx=(ctrl_idx + n_cmd) if _n_ctrl > n_cmd else 0,
+                                 dual_spin=_dual_spin_active,
+                                 cmd_idx=ctrl_idx if n_cmd else 0, n_cmd=n_cmd)
     res.jet_events = jet_events
     return res
 

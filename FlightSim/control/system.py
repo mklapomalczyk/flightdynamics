@@ -35,16 +35,40 @@ class ControlSystem:
         self.effectors: List[Effector] = list(effectors or [])
         self.enabled = bool(enabled)
 
+    # Uklad stanow sterowania w wektorze solvera:
+    #   [stany sterownika (n_commander_states) | stany aktuatora]
+    @property
+    def n_commander_states(self) -> int:
+        return int(getattr(self.commander, "n_states", 0))
+
     @property
     def n_states(self) -> int:
-        """Dodatkowe stany ODE (0 dla serwa bezstanowego)."""
-        return int(self.actuator.n_states)
+        """Dodatkowe stany ODE: sterownika (np. calka PID) + aktuatora."""
+        return self.n_commander_states + int(self.actuator.n_states)
+
+    def initial_state(self) -> np.ndarray:
+        xc = (self.commander.initial_state() if self.n_commander_states
+              else np.zeros(0))
+        return np.concatenate([xc, self.actuator.initial_state()])
+
+    def _split(self, x: Optional[np.ndarray]):
+        nc = self.n_commander_states
+        if x is None:
+            return None, None
+        x = np.asarray(x, float)
+        return x[:nc], x[nc:]
+
+    def _command(self, fs: FlightState, xc):
+        if self.n_commander_states:
+            return self.commander.command_state(fs, xc)
+        return self.commander.command(fs)
 
     def compute(self, fs: FlightState,
-                xa: Optional[np.ndarray] = None) -> ControlWrench:
+                x: Optional[np.ndarray] = None) -> ControlWrench:
         if not self.enabled or not self.effectors:
             return ControlWrench()
-        cmd = self.commander.command(fs)
+        xc, xa = self._split(x)
+        cmd = self._command(fs, xc)
         u   = self.actuator.output(cmd, fs, xa)
         out = ControlWrench()
         for eff in self.effectors:
@@ -56,12 +80,20 @@ class ControlSystem:
         return out
 
     def actuator_derivatives(self, fs: FlightState,
-                             xa: Optional[np.ndarray] = None) -> np.ndarray:
-        """Pochodne stanow aktuatora (pusty wektor gdy bezstanowy)."""
-        if not self.enabled or self.n_states == 0:
+                             x: Optional[np.ndarray] = None) -> np.ndarray:
+        """Pochodne WSZYSTKICH stanow sterowania: [sterownik | aktuator]
+        (nazwa historyczna; pusty wektor gdy brak stanow)."""
+        if self.n_states == 0:
             return np.zeros(0)
-        cmd = self.commander.command(fs)
-        return self.actuator.derivatives(cmd, fs, xa)
+        if not self.enabled:
+            return np.zeros(self.n_states)
+        xc, xa = self._split(x)
+        cmd = self._command(fs, xc)
+        dc = (np.asarray(self.commander.state_derivatives(fs, xc), float)
+              if self.n_commander_states else np.zeros(0))
+        da = (np.asarray(self.actuator.derivatives(cmd, fs, xa), float)
+              if self.actuator.n_states else np.zeros(0))
+        return np.concatenate([dc, da])
 
 
 def build_actuator_from_config(act_cfg, n_channels: int = 3) -> Actuator:

@@ -31,10 +31,26 @@ class Commander(ABC):
 
     channels: Tuple[str, ...] = DEFAULT_CHANNELS
 
+    # Stany WLASNE sterownika (np. calka uchybu w PID). Trafiaja do wektora
+    # stanu solvera PRZED stanami aktuatora (patrz control/system.py).
+    # Domyslnie brak — sterownik jest czysta funkcja stanu lotu.
+    n_states: int = 0
+
     @abstractmethod
     def command(self, fs: FlightState) -> ControlCommand:
         """Zwraca zadane wychylenia [deg] dla self.channels."""
         raise NotImplementedError
+
+    def initial_state(self) -> np.ndarray:
+        return np.zeros(self.n_states)
+
+    def command_state(self, fs: FlightState, xc: np.ndarray | None) -> ControlCommand:
+        """Komenda z uzyciem stanow wlasnych xc (domyslnie: bez stanow)."""
+        return self.command(fs)
+
+    def state_derivatives(self, fs: FlightState, xc: np.ndarray | None) -> np.ndarray:
+        """Pochodne stanow wlasnych (domyslnie brak)."""
+        return np.zeros(self.n_states)
 
 
 class ZeroCommander(Commander):

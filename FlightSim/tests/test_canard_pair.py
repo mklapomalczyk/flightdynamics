@@ -34,6 +34,11 @@ Czesc 3 — silnik w lozysku, sterownik kierunku sily, zamknieta petla:
      syntetycznie (x0.3 — pelna para z konfiguracji prawie zeruje zapas
      statecznosci, patrz komunikat w tescie): sila w zadanym kierunku
      wzgledem pionu, glowica trzyma kat, tyl nadal wiruje.
+  H) Regulator PID glowicy: wzmocnienia z rozmieszczenia biegunow, anti-
+     windup, wygaszanie calki bez komendy, stan calki w wektorze solvera
+     PRZED stanami serw; w zamknietej petli z niesymetria montazu glowicy
+     PID trzyma kat (calka = oszacowanie momentu niesymetrii), PD ma uchyb
+     ustalony.
 
 Uruchomienie:  python3 tests/test_canard_pair.py
 """
@@ -365,6 +370,80 @@ if AERO is not None and (RUN / "datcom_nopair.out").exists():
     check("glowica bez komendy: obraca sie swobodnie, w strone tylu i wolniej",
           rf.status == "ok" and np.sign(pf) == np.sign(pa) and 0.05 * abs(pa) < abs(pf) < abs(pa),
           f"(p_aft={pa:+.2f}, p_fwd={pf:+.2f} obr/s)")
+
+# ---------------------------------------------------------------------------
+print("\nH. Regulator PID glowicy")
+J, w, z = 0.0005, 2 * np.pi * 5.0, 0.7
+pid = ForceDirectionCommander(gamma_deg=30.0, ixx_fwd=J, bandwidth_hz=5.0, zeta=z,
+                              torque_limit=1.0)
+pd = ForceDirectionCommander(gamma_deg=30.0, ixx_fwd=J, bandwidth_hz=5.0, zeta=z, integral=False)
+check("PID: bieguny (s+w)(s^2+2zws+w^2): Kd=J(2z+1)w, Kp=J(2z+1)w^2, Ki=J w^3, 1 stan",
+      abs(pid.kd - J * (2*z + 1) * w) < 1e-12 and abs(pid.kp - J * (2*z + 1) * w**2) < 1e-12
+      and abs(pid.ki - J * w**3) < 1e-9 and pid.n_states == 1)
+check("integral=False: dawny PD (Kp=J w^2, Kd=2zJw), bez stanow",
+      pd.n_states == 0 and pd.ki == 0.0 and abs(pd.kp - J * w**2) < 1e-12)
+fs30 = _FS(t=0.0, quat=q0, phi_rel=0.0)
+T0 = pid.command(fs30).u[1]
+T1 = pid.command_state(fs30, np.array([0.02])).u[1]
+check("calka dokłada Ki*I do momentu; command() bez stanow = calka 0",
+      abs((T1 - T0) - pid.ki * 0.02) < 1e-12 and abs(T0 - pid.command_state(fs30, None).u[1]) < 1e-15)
+e30 = np.radians(30.0)
+check("dI/dt = uchyb (silnik nienasycony)",
+      abs(pid.state_derivatives(_FS(t=0.0, quat=q0, phi_rel=np.radians(29.0)), np.array([0.0]))[0]
+          - np.radians(1.0)) < 1e-12)
+pid_lo = ForceDirectionCommander(gamma_deg=30.0, ixx_fwd=J, bandwidth_hz=5.0, zeta=z,
+                                 torque_limit=0.3)                    # Kp*30deg ~ 0.62 > 0.3
+check("anti-windup: nasycony w kierunku uchybu -> calka stoi",
+      pid_lo.state_derivatives(fs30, np.array([0.0]))[0] == 0.0
+      and pid.state_derivatives(fs30, np.array([0.0]))[0] > 0.0)     # przy 1.0 N*m nienasycony
+sat_opp = pid.state_derivatives(_FS(t=0.0, quat=q0, phi_rel=np.radians(29.9)), np.array([-1.0]))[0]
+check("anti-windup: nasycony PRZECIWNIE do uchybu -> calka dziala (rozladowanie)", sat_opp > 0.0)
+free = ForceDirectionCommander(gamma_deg=None, ixx_fwd=J, reset_tau_s=0.05)
+check("brak komendy: calka wygasa (dI/dt = -I/tau)",
+      abs(free.state_derivatives(fs30, np.array([0.2]))[0] + 0.2 / 0.05) < 1e-12)
+check("os blisko pionu: calka stoi",
+      pid.state_derivatives(_FS(t=0.0, quat=qv, phi_rel=2.0), np.array([0.1]))[0] == 0.0)
+
+from control import ControlSystem as _CS, PassthroughActuator as _PT
+from control.actuator import SecondOrderActuator as _SO
+cs_lay = _CS(pid, _SO(n_channels=2, wn=60.0, zeta=0.7), [BearingMotorEffector(1.0)])
+x_lay = np.array([0.0, 1.0, 0.0, 2.0, 0.0])      # [I | d0, d0dot, d1, d1dot]
+dl = cs_lay.actuator_derivatives(_FS(t=0.0, quat=q0, phi_rel=np.radians(29.0)), x_lay)
+check("uklad stanow sterowania: [calka PID | serwo] — 1 + 4 stany, pochodna calki pierwsza",
+      cs_lay.n_states == 5 and len(cs_lay.initial_state()) == 5 and len(dl) == 5
+      and abs(dl[0] - np.radians(1.0)) < 1e-12 and abs(dl[1] - 0.0) < 1e-12)
+
+if AERO is not None and (RUN / "datcom_nopair.out").exists():
+    def fly_head(integral, t_max=3.0):
+        c = copy.deepcopy(cfg)                               # niesymetria glowicy 5% z YAML
+        cs = build_canard_pair_control(c, GEOM, table=TS, gamma_deg=90.0, integral=integral)
+        mass = MassModel6DOF(m_full=3.43, m_empty=3.42, t_burn=1.0, xcg_full=0.71,
+                             xcg_empty=0.71, Iyy_full=0.532, Iyy_empty=0.532,
+                             ixx_model=ConstantIxx(0.0032))
+        fm = ForceModel6DOF(atmosphere=create_atmosphere("ISA"), mass_model=mass,
+                            aero_model=AERO, gravity=create_gravity("constant"), geometry=GEOM,
+                            propulsion=PropulsionConfig6DOF(thrust=0.0),
+                            launcher=LauncherConfig(L_rail=0.0),
+                            cfg=SimpleNamespace(dual_spin=c.dual_spin), control=cs)
+        st = State6DOF.initial(elevation_deg=80.0, azimuth_deg=0.0, speed_0=250.0)
+        r = run_simulation_6dof(fm, st, t_max=t_max, dt_output=0.004, z_ground=-1e9)
+        e = np.array([np.degrees(_wrap(r.phi_rel[i] - vertical_reference(
+            SimpleNamespace(quat=(r.q0[i], r.q1[i], r.q2[i], r.q3[i])))[0] - np.radians(90.0)))
+            for i in np.where(r.t > 0.5)[0]])
+        return r, e, cs
+
+    import copy
+    r_pid, e_pid, cs_pid = fly_head(True)
+    r_pd, e_pd, _ = fly_head(False)
+    check("z niesymetria glowicy: PID trzyma kat (t>0.5 s: sr |e|<3, max<10 deg)",
+          r_pid.status == "ok" and np.mean(np.abs(e_pid)) < 3.0 and np.max(np.abs(e_pid)) < 10.0,
+          f"(sr={np.mean(np.abs(e_pid)):.2f}, max={np.max(np.abs(e_pid)):.2f} deg)")
+    check("z niesymetria glowicy: PD ma uchyb ustalony > 5 deg (potrzeba calki)",
+          abs(e_pd[-1]) > 5.0, f"(uchyb koncowy PD = {e_pd[-1]:+.2f} deg)")
+    kiI = cs_pid.commander.ki * r_pid.cmd_states[0]
+    check("stan calki w wyniku symulacji (cmd_states), Ki*I ~ moment niesymetrii > 0",
+          r_pid.cmd_states.shape == (1, len(r_pid.t)) and kiI[-1] > 0.02,
+          f"(Ki*I = {kiI[-1]:+.3f} N*m)")
 
 # ---------------------------------------------------------------------------
 print("\n" + "=" * 68)

@@ -281,6 +281,8 @@ class SimResult6DOF:
     d_pitch_rate: np.ndarray = field(default_factory=lambda: np.array([]))
     d_yaw_rate:   np.ndarray = field(default_factory=lambda: np.array([]))
     d_roll_rate:  np.ndarray = field(default_factory=lambda: np.array([]))
+    # Stany wlasne sterownika (np. calka uchybu PID), ksztalt (n_cmd, N)
+    cmd_states:   np.ndarray = field(default_factory=lambda: np.zeros((0, 0)))
     status: str        = field(default="ok")  # "ok" | "tumbling" | "blowup" | "timeout"
     # Log komend reaction jets (control/jets.py::JetEvent) — pusty bez jetow
     jet_events: list   = field(default_factory=list)
@@ -321,7 +323,8 @@ class SimResult6DOF:
     def from_raw(cls, t: np.ndarray, y: np.ndarray,
                  status: str = "ok",
                  ctrl_idx: int = 0,
-                 dual_spin: bool = False) -> "SimResult6DOF":
+                 dual_spin: bool = False,
+                 cmd_idx: int = 0, n_cmd: int = 0) -> "SimResult6DOF":
         n_ch = 0
         if ctrl_idx > 0 and y.shape[0] > ctrl_idx:
             n_ch = min((y.shape[0] - ctrl_idx) // 2, 3)
@@ -343,6 +346,8 @@ class SimResult6DOF:
             d_pitch_rate=y[ctrl_idx + 1] if n_ch >= 1 else empty.copy(),
             d_yaw_rate=y[ctrl_idx + 3]   if n_ch >= 2 else empty.copy(),
             d_roll_rate=y[ctrl_idx + 5]  if n_ch >= 3 else empty.copy(),
+            cmd_states=(y[cmd_idx:cmd_idx + n_cmd] if n_cmd and cmd_idx
+                        else np.zeros((0, len(t)))),
             status=status,
         )
 
