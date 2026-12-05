@@ -32,8 +32,13 @@ from .jets import (JetCommander, JetEvent, JetPulseRequest, JetTickContext,
                    build_reaction_jet_system)
 from .derivatives import ControlDerivTable, PANEL_PATTERNS, fit_derivative_from_sweep
 from .system import ControlSystem, build_actuator_from_config
-from .movable_nose import (MovableNoseEffector, NoseAeroTable, build_movable_nose_control,
-                           build_nose_table, slender_body_nose_table)
+from .increment_table import IncrementTable, IncrementTableEffector
+from .movable_nose import (NoseAeroTable, NoseAloneLoadModel, build_movable_nose_control,
+                           build_nose_table, generate_nose_increment_table,
+                           movable_nose_effector, placeholder_nose_table,
+                           slender_body_nose_table)
+from .aerobrakes import (aerobrake_effector, build_aerobrakes_control,
+                         placeholder_aerobrake_table)
 from .canard_pair import (BearingMotorEffector, CanardPairEffector,
                           ForceDirectionCommander, PairAeroTable,
                           build_canard_pair_control, build_pair_table)
@@ -49,8 +54,11 @@ __all__ = [
     "JetPulseRequest", "RollAwareJetCommander", "LF_DIRECTIONS",
     "ControlDerivTable", "PANEL_PATTERNS", "fit_derivative_from_sweep",
     "ControlSystem", "build_actuator_from_config",
-    "MovableNoseEffector", "NoseAeroTable", "build_movable_nose_control",
-    "build_nose_table", "slender_body_nose_table",
+    "IncrementTable", "IncrementTableEffector",
+    "NoseAeroTable", "NoseAloneLoadModel", "build_movable_nose_control",
+    "build_nose_table", "generate_nose_increment_table", "movable_nose_effector",
+    "placeholder_nose_table", "slender_body_nose_table",
+    "aerobrake_effector", "build_aerobrakes_control", "placeholder_aerobrake_table",
     "CanardPairEffector", "PairAeroTable", "build_pair_table",
     "BearingMotorEffector", "ForceDirectionCommander", "build_canard_pair_control",
 ]

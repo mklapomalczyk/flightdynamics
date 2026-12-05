@@ -2,37 +2,30 @@
 control/movable_nose.py
 =======================
 Ruchomy nos (control_type: movable_nose): ostroluk wychylany wzgledem kadluba
-na przegubie dwuosiowym na podstawie nosa (wychylenia d_pitch, d_yaw).
+na przegubie dwuosiowym (kanaly d_pitch, d_yaw).
 
-ZRODLO WSPOLCZYNNIKOW
----------------------
-DATCOM 97 nie opisuje nosa wygietego wzgledem kadluba — $AXIBOD i $ELLBOD
-maja przekroje zawsze wycentrowane na osi, nie ma linii szkieletowej kadluba.
-Dlatego nos liczymy jako osobna bryle (sam ostroluk do przegubu) w sweepie
-kata natarcia (run_control_datcom.py nose):
-    CN(alfa), CA(alfa), CM(alfa) wzgledem PRZEGUBU, alfa >= 0, kazdy Mach.
+SZKIELET (niezalezny od metody wyznaczenia wspolczynnikow)
+----------------------------------------------------------
+  komenda (d_pitch, d_yaw) -> limit (stozek max_deflection_deg)
+  -> wyszukanie przyrostu w IncrementTable (osie mach, alpha, beta,
+     d_pitch, d_yaw) -> sily i momenty -> model 6DOF
+  (control/increment_table.py: IncrementTable, IncrementTableEffector).
+Tablica jest w pliku .npz (movable_nose.aero_table w YAML, domyslnie
+datcom_runs/<konfiguracja>/nose_increments.npz). SPOSOB JEJ WYZNACZENIA JEST
+OTWARTY — kazda metoda ma tylko wypelnic IncrementTable.
 
-MODEL
------
-Nos wychylony o (d_pitch, d_yaw) ma os obrocona wzgledem kadluba:
-    R_BN = Rz(d_yaw) * Ry(d_pitch)     (uklad nosa N -> uklad ciala B)
-  +d_pitch (obrot wokol +Y): czubek w gore (-Z),
-  +d_yaw   (obrot wokol +Z): czubek w prawo (+Y).
-Predkosc w ukladzie nosa v_N = R_BN^T v_B daje lokalny calkowity kat natarcia
-alfa_t i kierunek przeplywu poprzecznego c = (0, cy, cz). Nos osiowosymetryczny:
-    F_N = q S (-CA, -CN*cy, -CN*cz)          (sila normalna przeciw przeplywowi)
-    M_N = q S d CM (0, cz, -cy)              (wzgledem przegubu)
-Do ukladu ciala: F_B = R_BN F_N, M_B = R_BN M_N + r x F_B, r = (xcg - x_przegubu, 0, 0).
-Do modelu trafia PRZYROST: obciazenie(delta) - obciazenie(0), bo nos
-niewychylony jest juz w pasywnej aerodynamice calej rakiety.
+GENERATORY TABLICY (opcjonalne, do wyboru / zastapienia)
+--------------------------------------------------------
+  * placeholder_nose_table — teoria smuklego ciala + model "sam nos przy
+    lokalnym kacie alfa+delta". ZASTEPCZA, tylko do sprawdzenia lancucha.
+  * NoseAloneLoadModel + build_nose_table — ten sam model "sam nos" z danymi
+    z DATCOM dla samego nosa w sweepie alfa (run_control_datcom.py nose).
+    DATCOM 97 nie opisuje nosa wygietego (przekroje kadluba zawsze na osi),
+    stad przyblizenie: nos wychylony o delta przy alfa rakiety ma lokalny kat
+    alfa+delta; pomija wplyw wygietego nosa na reszte kadluba i ogon.
 
-POMIJA: zmiane oplywu reszty kadluba za wygietym nosem i wplyw wirow nosa na
-ogon (wg teorii smuklego ciala cylinder nie wnosi sily nosnej, wiec przy malych
-katach to efekty drugiego rzedu); przesuniecie srodka masy przy wychyleniu.
-
-KONWENCJA (jak canardy, control/effectors/aero_surface.py):
-  +d_pitch -> nos w gore (+My), sila do gory (Fz < 0),
-  +d_yaw   -> nos w prawo (+Mz), sila w prawo (Fy > 0).
+KONWENCJA (jak canardy): +d_pitch = czubek w gore -> nos w gore (+My),
++d_yaw = czubek w prawo -> nos w prawo (+Mz).
 """
 
 from __future__ import annotations
@@ -44,8 +37,7 @@ from typing import Dict, Optional, Tuple
 import numpy as np
 from scipy.interpolate import RegularGridInterpolator
 
-from .effectors.base import Effector
-from .types import ControlWrench, FlightState
+from .increment_table import IncrementTable, IncrementTableEffector, resolve_table_path
 
 NOSE_KEYS = ("CN", "CA", "CM")
 NOSE_CHANNELS = ("d_pitch", "d_yaw")
@@ -140,85 +132,113 @@ def nose_rotation(d_pitch: float, d_yaw: float) -> np.ndarray:
     return Rz @ Ry
 
 
-class MovableNoseEffector(Effector):
-    """Przyrost sil i momentow od wychylenia nosa (patrz docstring modulu)."""
+class NoseAloneLoadModel:
+    """
+    Model "sam nos przy lokalnym kacie": obciazenie nosa wychylonego o
+    (d_pitch, d_yaw) z tablicy samego nosa (NoseAeroTable: CN, CA, CM wzgledem
+    przegubu od lokalnego calkowitego alfa). Uzywany jako GENERATOR tablicy
+    przyrostow (generate_nose_increment_table), nie bezposrednio w locie.
 
-    channels = NOSE_CHANNELS
+    Predkosc w ukladzie nosa v_N = R_BN^T v_B, R_BN = Rz(d_yaw) Ry(d_pitch);
+    F_N = qS (-CA, -CN cy, -CN cz), M_N = qSd CM (0, cz, -cy) wzgledem przegubu;
+    F_B = R_BN F_N, M_B = R_BN M_N + r x F_B, r = (x_ref - przegub, 0, 0).
+    """
 
     def __init__(self, table: NoseAeroTable, S_ref: float, d_ref: float,
-                 hinge_x: Optional[float] = None, max_deflection_deg: float = 10.0,
-                 xcg_default: float = 0.0, name: str = "movable_nose"):
-        if table.d_ref > 0 and abs(d_ref - table.d_ref) > 0.05 * d_ref:
-            raise ValueError(f"MovableNoseEffector: tablica w LREF={table.d_ref} m, "
-                             f"model mnozy przez d_ref={d_ref} m — przelicz DATCOM")
+                 hinge_x: Optional[float] = None):
         self.table, self.S_ref, self.d_ref = table, float(S_ref), float(d_ref)
         self.hinge_x = float(hinge_x if hinge_x is not None else table.hinge_x)
-        self.max_defl = float(max_deflection_deg)
-        self.xcg_default = float(xcg_default)
-        self.name = name
 
-    @classmethod
-    def from_geometry(cls, table, geom, **kw):
-        return cls(table, geom.S_ref, geom.d_ref, **kw)
-
-    def deflections(self, u: np.ndarray) -> Tuple[float, float]:
-        """(d_pitch, d_yaw) [deg] przyciete do stozka max_deflection_deg."""
-        u = np.asarray(u, float)
-        dp = float(u[0]) if u.size > 0 else 0.0
-        dy = float(u[1]) if u.size > 1 else 0.0
-        mag = np.hypot(dp, dy)
-        if mag > self.max_defl > 0.0:
-            dp, dy = dp * self.max_defl / mag, dy * self.max_defl / mag
-        return dp, dy
-
-    def nose_load(self, fs: FlightState, d_pitch_deg: float, d_yaw_deg: float):
-        """(F_B, M_B wzgledem srodka masy, alfa_t nosa [deg]) przy danym wychyleniu."""
-        V = fs.speed if fs.speed > 1e-6 else 1.0
-        vB = np.array([V * np.cos(fs.beta) * np.cos(fs.alpha), V * np.sin(fs.beta),
-                       V * np.cos(fs.beta) * np.sin(fs.alpha)])
+    def load(self, mach, alpha_deg, beta_deg, d_pitch_deg, d_yaw_deg, x_ref):
+        """(F, M wzgledem x_ref) przy q = 1 Pa, w ukladzie ciala."""
+        a, b = np.radians(alpha_deg), np.radians(beta_deg)
+        vB = np.array([np.cos(b) * np.cos(a), np.sin(b), np.cos(b) * np.sin(a)])
         R = nose_rotation(np.radians(d_pitch_deg), np.radians(d_yaw_deg))
         vN = R.T @ vB
         vt = float(np.hypot(vN[1], vN[2]))
         alpha_t = float(np.degrees(np.arctan2(vt, vN[0])))
-        cy, cz = (vN[1] / vt, vN[2] / vt) if vt > 1e-9 else (0.0, 0.0)
-        c = self.table.interp(alpha_t, fs.mach)
-        qS = fs.q_dyn * self.S_ref
-        F_N = np.array([-c["CA"] * qS, -c["CN"] * qS * cy, -c["CN"] * qS * cz])
-        M_N = c["CM"] * qS * self.d_ref * np.array([0.0, cz, -cy])
+        cy, cz = (vN[1] / vt, vN[2] / vt) if vt > 1e-12 else (0.0, 0.0)
+        c = self.table.interp(alpha_t, mach)
+        F_N = self.S_ref * np.array([-c["CA"], -c["CN"] * cy, -c["CN"] * cz])
+        M_N = c["CM"] * self.S_ref * self.d_ref * np.array([0.0, cz, -cy])
         F_B = R @ F_N
-        xcg = fs.xcg if fs.xcg > 0.0 else self.xcg_default
-        r = np.array([xcg - self.hinge_x, 0.0, 0.0])     # od srodka masy do przegubu
-        M_B = R @ M_N + np.cross(r, F_B)
-        return F_B, M_B, alpha_t
-
-    def wrench(self, u: np.ndarray, fs: FlightState) -> ControlWrench:
-        dp, dy = self.deflections(u)
-        diag = {"d_pitch_act": dp, "d_yaw_act": dy}
-        if fs.q_dyn <= 0.0:
-            return ControlWrench(diag=diag)
-        F1, M1, a1 = self.nose_load(fs, dp, dy)
-        F0, M0, _ = self.nose_load(fs, 0.0, 0.0)
-        F, M = F1 - F0, M1 - M0
-        diag.update({"nose_alpha_t_deg": a1, "M_ctrl": float(M[1]),
-                     "M_ctrl_yaw": float(M[2]), "M_ctrl_roll": float(M[0])})
-        if a1 > self.table.alpha_deg[-1]:
-            diag["nose_alpha_clipped"] = 1.0
-        return ControlWrench(F=F, M=M, diag=diag)
+        M_B = R @ M_N + np.cross(np.array([x_ref - self.hinge_x, 0.0, 0.0]), F_B)
+        return F_B, M_B
 
 
-def build_movable_nose_control(cfg, geom, commander, table: Optional[NoseAeroTable] = None,
-                               run_dir=None):
-    """ControlSystem dla control_type: movable_nose (aktuator z sekcji actuator)."""
+def generate_nose_increment_table(model: NoseAloneLoadModel, mach, alpha_deg, beta_deg,
+                                  d_pitch_deg, d_yaw_deg, x_ref: float,
+                                  source: str = "") -> IncrementTable:
+    """IncrementTable (przyrost wzgledem nosa niewychylonego) z modelu obciazenia nosa."""
+    ax = {"mach": np.asarray(mach, float), "alpha": np.asarray(alpha_deg, float),
+          "beta": np.asarray(beta_deg, float), "d_pitch": np.asarray(d_pitch_deg, float),
+          "d_yaw": np.asarray(d_yaw_deg, float)}
+    shape = tuple(len(v) for v in ax.values())
+    out = {k: np.zeros(shape) for k in ("CN", "CY", "CA", "CM", "CLN", "CLL")}
+    S, d = model.S_ref, model.d_ref
+    for i, M in enumerate(ax["mach"]):
+        for j, a in enumerate(ax["alpha"]):
+            for k, b in enumerate(ax["beta"]):
+                F0, M0 = model.load(M, a, b, 0.0, 0.0, x_ref)
+                for l, dp in enumerate(ax["d_pitch"]):
+                    for m, dy in enumerate(ax["d_yaw"]):
+                        F1, M1 = model.load(M, a, b, dp, dy, x_ref)
+                        dF, dM = F1 - F0, M1 - M0
+                        idx = (i, j, k, l, m)
+                        out["CA"][idx], out["CY"][idx], out["CN"][idx] = -dF[0] / S, dF[1] / S, -dF[2] / S
+                        out["CLL"][idx], out["CM"][idx], out["CLN"][idx] = (
+                            dM[0] / (S * d), dM[1] / (S * d), dM[2] / (S * d))
+    return IncrementTable(axes=ax, coeffs=out, S_ref=S, d_ref=d, x_ref=float(x_ref),
+                          source=source)
+
+
+def placeholder_nose_table(cfg, step_deg: float = 2.0, max_angle_deg: float = 10.0) -> IncrementTable:
+    """
+    ZASTEPCZA tablica przyrostow nosa: teoria smuklego ciala (CN = sin 2alfa,
+    CP 0.466 L) + model "sam nos alfa+delta". Tylko do sprawdzenia lancucha
+    sterowania — NIE do analiz. Mach nie wplywa (2 punkty siatki).
+    """
+    d = cfg.body.diameter
+    L = cfg.body.nose.length
+    mn = cfg.movable_nose
+    nt = slender_body_nose_table(L, d, hinge_x=mn.hinge_x if mn else L)
+    model = NoseAloneLoadModel(nt, S_ref=np.pi * d ** 2 / 4, d_ref=d)
+    ang = np.arange(-max_angle_deg, max_angle_deg + 1e-9, step_deg)
+    dmax = mn.max_deflection_deg if mn else 10.0
+    defl = np.arange(-dmax, dmax + 1e-9, step_deg)
+    machs = cfg.flight_conditions.mach
+    return generate_nose_increment_table(
+        model, [min(machs), max(machs)], ang, ang, defl, defl, x_ref=cfg.mass.xcg_ref,
+        source="PLACEHOLDER: teoria smuklego ciala + sam nos (alfa+delta) — NIE do analiz")
+
+
+def movable_nose_effector(table: IncrementTable, geom, cfg) -> IncrementTableEffector:
+    """Efektor ruchomego nosa: kanaly (d_pitch, d_yaw), limit stozkowy z YAML."""
+    mx = cfg.movable_nose.max_deflection_deg
+    return IncrementTableEffector(
+        table, geom.S_ref, geom.d_ref, channels=NOSE_CHANNELS,
+        limits={"d_pitch": (-mx, mx), "d_yaw": (-mx, mx)},
+        cone=("d_pitch", "d_yaw", mx), xcg_default=cfg.mass.xcg_ref, name="movable_nose")
+
+
+def build_movable_nose_control(cfg, geom, commander, table: Optional[IncrementTable] = None):
+    """
+    ControlSystem dla control_type: movable_nose: commander (kanaly d_pitch,
+    d_yaw) -> aktuator z sekcji actuator -> efektor tablicowy nosa.
+    table None: plik z movable_nose.aero_table (domyslnie
+    datcom_runs/<konfiguracja>/nose_increments.npz).
+    """
     from .system import ControlSystem, build_actuator_from_config
     if getattr(cfg, "control_type", None) != "movable_nose" or cfg.movable_nose is None:
         raise ValueError("build_movable_nose_control: wymaga control_type: movable_nose")
-    mn = cfg.movable_nose
     if table is None:
-        if run_dir is None:
-            run_dir = Path(__file__).resolve().parent.parent / "datcom_runs" / cfg.name
-        table = build_nose_table(run_dir, verbose=False)
-    eff = MovableNoseEffector.from_geometry(table, geom, hinge_x=mn.hinge_x,
-                                            max_deflection_deg=mn.max_deflection_deg,
-                                            xcg_default=cfg.mass.xcg_ref)
+        path = resolve_table_path(cfg, getattr(cfg.movable_nose, "aero_table", None),
+                                  "nose_increments.npz")
+        if not path.exists():
+            raise FileNotFoundError(
+                f"Brak tablicy przyrostow nosa: {path}\n"
+                f"Wypelnij IncrementTable wybrana metoda i zapisz (table.save(path)); do "
+                f"sprawdzenia lancucha: placeholder_nose_table(cfg).save(path).")
+        table = IncrementTable.load(path)
     act = build_actuator_from_config(getattr(cfg, "actuator", None), n_channels=2)
-    return ControlSystem(commander, act, [eff])
+    return ControlSystem(commander, act, [movable_nose_effector(table, geom, cfg)])

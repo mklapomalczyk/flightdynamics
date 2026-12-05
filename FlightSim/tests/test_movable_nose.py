@@ -7,11 +7,13 @@ Ruchomy nos (control_type: movable_nose) — przegub dwuosiowy na podstawie nosa
      wymagana, siatka alfa >= 0 i <= 20 wartosci).
   B) Deck DATCOM samego nosa: $AXIBOD tylko nos (bez LCENTR/LAFT i bez DEXIT
      = bez oporu dennego), XCG = przegub, alfa >= 0, bez pletw.
-  C) MovableNoseEffector na tablicy z teorii smuklego ciala (bez DATCOM):
+  C) Szkielet tablicowy: IncrementTable wygenerowana z modelu "sam nos" na
+     tablicy z teorii smuklego ciala (bez DATCOM) + IncrementTableEffector:
      zero przy delta=0, znaki (+d_pitch -> nos w gore, +d_yaw -> nos w prawo),
      symetria pitch/yaw, liniowosc dla malych wychylen (CN_alfa ~ 2/rad),
-     ramie momentu = (xcg - przegub) + (przegub - CP nosa), lokalny kat
-     alfa + delta, limit stozkowy, przeniesienie momentu do srodka masy.
+     ramie momentu = (xcg - przegub) + (przegub - CP nosa), zgodnosc z
+     generatorem w wezle siatki (alfa+delta), limit stozkowy, przeniesienie
+     momentu do srodka masy; tablica zastepcza i ladowanie z pliku .npz.
   D) W modelu 6DOF: skok d_pitch daje dodatnie q (nos w gore), d_yaw dodatnie r.
   E) Gdy jest datcom_nose.out: fizyczna spojnosc tablicy z DATCOM.
 
@@ -29,7 +31,12 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from control.movable_nose import (MovableNoseEffector, build_nose_table,
+from types import SimpleNamespace
+
+from control.increment_table import IncrementTable
+from control.movable_nose import (NoseAloneLoadModel, build_movable_nose_control,
+                                  build_nose_table, generate_nose_increment_table,
+                                  movable_nose_effector, placeholder_nose_table,
                                   slender_body_nose_table)
 from control.types import FlightState
 from datcom_io.config_reader import load_config
@@ -98,10 +105,18 @@ check("bez pletw, alfa >= 0 (12 wartosci do 24 deg)",
       "$FINSET" not in deck and "NALPHA=12." in deck and "ALPHA=0.0," in deck and "24.0,$" in deck)
 
 # ---------------------------------------------------------------------------
-print("\nC. Efektor na tablicy z teorii smuklego ciala")
-T = slender_body_nose_table(0.225, D_REF, ca=0.1)
-E = MovableNoseEffector(T, S_ref=S_REF, d_ref=D_REF, hinge_x=0.225, max_deflection_deg=10.0,
-                        xcg_default=0.71)
+print("\nC. Szkielet tablicowy (IncrementTable + IncrementTableEffector)")
+check("sekcja movable_nose: aero_table domyslnie None (plik domyslny)", mn.aero_table is None)
+NT = slender_body_nose_table(0.225, D_REF, ca=0.1)
+LM = NoseAloneLoadModel(NT, S_ref=S_REF, d_ref=D_REF)
+_ang = np.arange(-6.0, 6.0 + 1e-9, 2.0)
+_dfl = np.arange(-10.0, 10.0 + 1e-9, 1.0)
+T = generate_nose_increment_table(LM, [0.5, 1.0], _ang, _ang, _dfl, _dfl, x_ref=0.71,
+                                  source="test: smukle cialo")
+GEOMT = SimpleNamespace(S_ref=S_REF, d_ref=D_REF)
+E = movable_nose_effector(T, GEOMT, cfg)
+check("tablica nosa: osie (mach, alpha, beta, d_pitch, d_yaw), x_ref = 0.71",
+      T.axis_names == ("mach", "alpha", "beta", "d_pitch", "d_yaw") and T.x_ref == 0.71)
 
 
 def fs(a=0.0, b=0.0, xcg=0.71, q=1.0e4):
@@ -111,13 +126,13 @@ def fs(a=0.0, b=0.0, xcg=0.71, q=1.0e4):
 
 qS = 1.0e4 * S_REF
 w0 = E.wrench(np.array([0.0, 0.0]), fs(a=3.0, b=-2.0))
-check("delta = 0 -> zerowy przyrost (nos w pasywnej aero)",
+check("delta = 0 -> zerowy przyrost (nos w pasywnej aero), tez poza wezlami siatki",
       np.allclose(w0.F, 0) and np.allclose(w0.M, 0))
 wp = E.wrench(np.array([5.0, 0.0]), fs())
 wy = E.wrench(np.array([0.0, 5.0]), fs())
 check("+d_pitch: sila do gory (Fz<0), nos w gore (My>0), bez yaw/roll",
-      wp.F[2] < 0 and wp.M[1] > 0 and abs(wp.F[1]) < 1e-12 and abs(wp.M[2]) < 1e-12
-      and abs(wp.M[0]) < 1e-12)
+      wp.F[2] < 0 and wp.M[1] > 0 and abs(wp.F[1]) < 1e-9 and abs(wp.M[2]) < 1e-9
+      and abs(wp.M[0]) < 1e-9)
 check("+d_yaw: sila w prawo (Fy>0), nos w prawo (Mz>0)", wy.F[1] > 0 and wy.M[2] > 0)
 check("symetria: pitch i yaw daja te same wielkosci (nos osiowosymetryczny)",
       abs(wy.F[1] + wp.F[2]) < 1e-9 and abs(wy.M[2] - wp.M[1]) < 1e-9)
@@ -133,9 +148,11 @@ arm = d1.M[1] / -d1.F[2]
 arm_geo = (0.71 - 0.225) + (0.225 - 0.466 * 0.225)
 check("ramie momentu = (xcg - przegub) + (przegub - CP nosa)",
       abs(arm - arm_geo) < 0.01, f"({arm:.4f} vs {arm_geo:.4f} m)")
-w4 = E.wrench(np.array([5.0, 0.0]), fs(a=4.0))
-check("przy alfa=4 i d_pitch=5: lokalny kat nosa = 9 deg",
-      abs(w4.diag["nose_alpha_t_deg"] - 9.0) < 1e-6)
+w4 = E.wrench(np.array([4.0, 0.0]), fs(a=4.0))
+F4, M4 = LM.load(0.8, 4.0, 0.0, 4.0, 0.0, 0.71)
+F0, M0 = LM.load(0.8, 4.0, 0.0, 0.0, 0.0, 0.71)
+check("wezel siatki (alfa=4, d_pitch=4): przyrost = generator (lokalny kat nosa 8 deg)",
+      np.allclose(w4.F, (F4 - F0) * 1.0e4, atol=1e-9) and np.allclose(w4.M, (M4 - M0) * 1.0e4, atol=1e-9))
 wc = E.wrench(np.array([12.0, 9.0]), fs())
 check("limit stozkowy: (12, 9) deg -> (8, 6) deg",
       abs(wc.diag["d_pitch_act"] - 8.0) < 1e-9 and abs(wc.diag["d_yaw_act"] - 6.0) < 1e-9)
@@ -144,11 +161,32 @@ check("przesuniecie xcg o 0.1 m zmienia My o 0.1 m * Fz",
       abs((wx.M[1] - wp.M[1]) - 0.1 * (-wp.F[2])) < 1e-9)
 check("brak q_dyn -> zerowy wrench", np.allclose(E.wrench(np.array([5.0, 0.0]), fs(q=0.0)).M, 0))
 try:
-    MovableNoseEffector(T, S_ref=S_REF, d_ref=1.285)
+    movable_nose_effector(T, SimpleNamespace(S_ref=S_REF, d_ref=1.285), cfg)
     bad = False
 except ValueError:
     bad = True
-check("LREF tablicy != d_ref modelu -> ValueError", bad)
+check("normalizacja tablicy != modelu (np. LREF 1.285) -> ValueError", bad)
+
+with redirect_stdout(io.StringIO()):
+    TP = placeholder_nose_table(cfg)
+check("tablica zastepcza: oznaczona PLACEHOLDER, osie nosa, x_ref = xcg_ref",
+      "PLACEHOLDER" in TP.source and TP.axis_names == T.axis_names
+      and abs(TP.x_ref - cfg.mass.xcg_ref) < 1e-12)
+cfg.movable_nose.aero_table = str(TMP / "brak_tablicy_nosa.npz")
+try:
+    build_movable_nose_control(cfg, GEOMT, None)
+    missing = False
+except FileNotFoundError:
+    missing = True
+check("brak pliku tablicy -> FileNotFoundError ze wskazowka", missing)
+tp = T.save(TMP / "nose_increments_test.npz")
+cfg.movable_nose.aero_table = str(tp)
+from control import ConstantCommander
+csf = build_movable_nose_control(cfg, GEOMT, ConstantCommander({"d_pitch": 5.0}))
+wf = csf.effectors[0].wrench(np.array([5.0, 0.0]), fs())
+check("tablica z pliku .npz (aero_table w YAML) daje ten sam wrench",
+      np.allclose(wf.F, wp.F) and np.allclose(wf.M, wp.M))
+cfg.movable_nose.aero_table = None
 
 # ---------------------------------------------------------------------------
 print("\nD. W modelu 6DOF")

@@ -4,6 +4,11 @@
 # kadluba na przegubie dwuosiowym na podstawie nosa (pitch i yaw). Kadlub,
 # stateczniki i masy jak rocket_70mm_baseline (pasywna aero identyczna).
 #
+# SZKIELET: komenda (d_pitch, d_yaw) -> tablica przyrostow (IncrementTable,
+# plik .npz, control/increment_table.py) -> sily i momenty -> model 6DOF.
+# SPOSOB WYZNACZENIA TABLICY JEST OTWARTY. Do sprawdzenia lancucha jest
+# tablica zastepcza: control.movable_nose.placeholder_nose_table(cfg).
+# Jedna z mozliwych metod (generator w control/movable_nose.py):
 # Wspolczynniki nosa: DATCOM dla SAMEGO nosa w sweepie kata natarcia
 # (DATCOM 97 nie opisuje nosa wygietego — przekroje kadluba zawsze na osi):
 #   python run_control_datcom.py nose --case rocket_70mm_movable_nose --run
@@ -27,6 +32,8 @@ movable_nose:
   # Lokalny kat natarcia nosa w DATCOM [deg]: >= 0 (nos osiowosymetryczny),
   # do |alfa rakiety| + max wychylenia z zapasem; najwyzej 20 wartosci.
   alpha_sweep_deg: [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0]
+  # Tablica przyrostow (IncrementTable .npz, wzgledem FlightSim):
+  # aero_table: datcom_runs/rocket_70mm_movable_nose/nose_increments.npz   # domyslnie
 
 # Serwo nosa (kanaly d_pitch, d_yaw). zero_order = komenda wprost.
 actuator:

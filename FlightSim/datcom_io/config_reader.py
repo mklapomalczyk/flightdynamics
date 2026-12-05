@@ -174,8 +174,26 @@ class ReactionJetsConfig:
 AERO_SURFACE_CONTROL_TYPES = ("canards", "tail", "wing")
 # canard_pair — dual-spin: para canardow na glowicy obracanej silnikiem w lozysku
 # movable_nose — ruchomy nos (przegub na podstawie nosa, wychylenie pitch/yaw)
+# aerobrakes   — hamulce aerodynamiczne (wysuwane symetrycznie, kanal brake)
 CONTROL_TYPES = ("none", "canards", "tail", "wing", "reaction_jets", "canard_pair",
-                 "movable_nose")
+                 "movable_nose", "aerobrakes")
+
+
+@dataclass
+class AerobrakesConfig:
+    """
+    Hamulce aerodynamiczne (control_type: aerobrakes): panele wysuwane
+    symetrycznie, kanal komendy "brake" = kat wysuniecia [deg], 0 = schowane.
+    Wspolczynniki z tablicy przyrostow (control/increment_table.py), plik
+    aero_table (domyslnie datcom_runs/<konfiguracja>/aerobrake_increments.npz).
+    Pola geometryczne sluza tablicy ZASTEPCZEJ (placeholder) i opisowi.
+    """
+    position_x:         float                 # polozenie hamulcow od nosa [m]
+    n_panels:           int   = 4
+    panel_area:         float = 0.0015        # pole panelu w pelni wysunietego [m^2]
+    max_deployment_deg: float = 90.0          # pelne wysuniecie [deg]
+    cd_plate:           float = 1.2           # Cd plyty — tylko dla tablicy zastepczej
+    aero_table:         Optional[str] = None  # sciezka .npz (wzgledem FlightSim)
 
 
 @dataclass
@@ -192,6 +210,9 @@ class MovableNoseConfig:
     # wystarcza alfa >= 0; zakres do |alfa rakiety| + max wychylenia z zapasem).
     alpha_sweep_deg: List[float] = field(default_factory=lambda: [
         0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0])
+    # Plik tablicy przyrostow (IncrementTable .npz, wzgledem FlightSim);
+    # None -> datcom_runs/<konfiguracja>/nose_increments.npz.
+    aero_table: Optional[str] = None
 
 
 @dataclass
@@ -280,6 +301,7 @@ class RocketConfig:
     reaction_jets:    Optional["ReactionJetsConfig"] = None
     canard_pair:      Optional["CanardPairConfig"]   = None
     movable_nose:     Optional["MovableNoseConfig"]  = None
+    aerobrakes:       Optional["AerobrakesConfig"]   = None
 
 
 # ============================================================================
@@ -511,6 +533,7 @@ def load_config(yaml_path: Path) -> RocketConfig:
             max_deflection_deg = float(mn_data.get("max_deflection_deg", 10.0)),
             alpha_sweep_deg    = [float(a) for a in mn_data.get(
                 "alpha_sweep_deg", MovableNoseConfig().alpha_sweep_deg)],
+            aero_table         = mn_data.get("aero_table", None),
         )
         if abs(movable_nose.hinge_x - body.nose.length) > 1e-6:
             raise ValueError(
@@ -522,6 +545,26 @@ def load_config(yaml_path: Path) -> RocketConfig:
                              f"najwyzej 20 (limit DATCOM)")
     if control_type == "movable_nose" and movable_nose is None:
         raise ValueError(f"{yaml_path.name}: control_type: movable_nose wymaga sekcji movable_nose")
+
+    # ---- Hamulce aerodynamiczne (opcjonalne) --------------------------- #
+    aerobrakes = None
+    ab_data = data.get("aerobrakes", None)
+    if ab_data is not None:
+        aerobrakes = AerobrakesConfig(
+            position_x         = float(ab_data["position_x"]),
+            n_panels           = int(ab_data.get("n_panels", 4)),
+            panel_area         = float(ab_data.get("panel_area", 0.0015)),
+            max_deployment_deg = float(ab_data.get("max_deployment_deg", 90.0)),
+            cd_plate           = float(ab_data.get("cd_plate", 1.2)),
+            aero_table         = ab_data.get("aero_table", None),
+        )
+        if not (0.0 < aerobrakes.position_x < body.length):
+            raise ValueError(f"{yaml_path.name}: aerobrakes.position_x={aerobrakes.position_x} "
+                             f"poza kadlubem (0..{body.length} m)")
+        if aerobrakes.max_deployment_deg <= 0.0:
+            raise ValueError(f"{yaml_path.name}: aerobrakes.max_deployment_deg musi byc > 0")
+    if control_type == "aerobrakes" and aerobrakes is None:
+        raise ValueError(f"{yaml_path.name}: control_type: aerobrakes wymaga sekcji aerobrakes")
 
     # Montaz na glowicy wymaga dual-spin i polozenia PRZED lozyskiem.
     fwd = [cs for cs in control if cs.mount == "forward"]
@@ -556,6 +599,7 @@ def load_config(yaml_path: Path) -> RocketConfig:
         reaction_jets     = reaction_jets,
         canard_pair       = canard_pair,
         movable_nose      = movable_nose,
+        aerobrakes        = aerobrakes,
     )
 
 
