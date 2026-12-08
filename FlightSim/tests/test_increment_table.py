@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from control.increment_table import (COEFF_KEYS, IncrementTable, IncrementTableEffector,
-                                     resolve_table_path)
+                                     PanelIncrementEffector, resolve_table_path, rot_x)
 from control.types import FlightState
 
 PASS = FAIL = 0
@@ -106,6 +106,11 @@ check("zapis/odczyt: osie, wspolczynniki, normalizacja, x_ref, source",
       T2.axis_names == T.axis_names and np.array_equal(T2.coeffs["CM"], CM)
       and (T2.S_ref, T2.d_ref, T2.x_ref, T2.source) == (T.S_ref, T.d_ref, T.x_ref, T.source)
       and T2.lookup(pt) == T.lookup(pt))
+Tf = table(fidelity="cfd", params={"k": 0.5})
+Tf2 = IncrementTable.load(Tf.save(Path(tempfile.mkdtemp()) / "f.npz"))
+check("fidelity i params zapisywane w pliku; domyslnie 'unspecified'",
+      Tf2.fidelity == "cfd" and Tf2.params == {"k": 0.5} and T2.fidelity == "unspecified")
+check("nieznany poziom wiarygodnosci -> ValueError", raises(ValueError, lambda: table(fidelity="good")))
 T3 = pickle.loads(pickle.dumps(T))
 check("pickle (multiprocessing): interpolatory odbudowane", T3.lookup(pt) == T.lookup(pt))
 
@@ -160,6 +165,36 @@ check("os tablicy, ktora nie jest stanem ani kanalem -> ValueError",
       raises(ValueError, lambda: IncrementTableEffector(T, S, D, channels=("x",))))
 check("inna normalizacja (d_ref 1.285) -> ValueError",
       raises(ValueError, lambda: IncrementTableEffector(T, S, 1.285, channels=("d",))))
+
+# ---------------------------------------------------------------------------
+print("\nC2. PanelIncrementEffector (N paneli z tablicy jednego panelu)")
+check("rot_x(90): panel gorny (0,0,-1) -> prawy (0,1,0)",
+      np.allclose(rot_x(np.radians(90.0)) @ np.array([0.0, 0.0, -1.0]), [0.0, 1.0, 0.0]))
+PA = {"alpha": ALPHA, "b": np.array([0.0, 90.0])}
+bb = np.array([0.0, 1.0])
+# Panel referencyjny (na gorze): opor CA i "sila do gory" CN ~ alfa (tylko gdy wysuniety).
+TP = IncrementTable(PA, {"CA": np.outer(np.ones(3), bb), "CN": np.outer(0.01 * ALPHA, bb),
+                         "CM": np.outer(np.ones(3), bb)}, S, D, x_ref=0.5)
+EP = PanelIncrementEffector(TP, S, D, [0, 90, 180, 270], channels=("p", "y", "b"),
+                            mixer=[[1, 0, 1], [0, 1, 1], [-1, 0, 1], [0, -1, 1]],
+                            panel_limits=(0.0, 90.0), panel_axis="b")
+w = EP.wrench(np.array([0.0, 0.0, 90.0]), fs())
+check("4 panele symetrycznie: CA sumuje sie, CM paneli znosi sie", abs(w.F[0] + 4 * qS) < 1e-9
+      and np.allclose(w.M, 0.0, atol=1e-9))
+w = EP.wrench(np.array([90.0, 0.0, 0.0]), fs())
+check("mikser: p = 90 -> tylko panel gorny (CM panelu -> +My)",
+      np.allclose(EP.panel_deflections(np.array([90.0, 0.0, 0.0])), [90, 0, 0, 0])
+      and abs(w.M[1] - qSd) < 1e-9 and abs(w.F[0] + qS) < 1e-9)
+w = EP.wrench(np.array([0.0, 90.0, 0.0]), fs())
+check("panel prawy (PHI 90): CM panelu -> +Mz", abs(w.M[2] - qSd) < 1e-9 and abs(w.M[1]) < 1e-9)
+wt = EP.wrench(np.array([90.0, 0.0, 0.0]), fs(a=10.0))
+wr = EP.wrench(np.array([0.0, 90.0, 0.0]), fs(b=-10.0))
+# Os Z ukladu panelu ("do osi rakiety") dla panelu prawego to -Y ciala.
+check("panel prawy przy beta=-10 widzi to samo co gorny przy alfa=10 (Fz_gorny = -Fy_prawy)",
+      abs(wt.F[2] + wr.F[1]) < 1e-9 and abs(wt.F[2]) > 0)
+check("tablica panelu bez osi panelu -> ValueError",
+      raises(ValueError, lambda: PanelIncrementEffector(TP, S, D, [0], ("x",), [[1]], (0, 90),
+                                                        panel_axis="brake")))
 
 # ---------------------------------------------------------------------------
 print("\nD. resolve_table_path")

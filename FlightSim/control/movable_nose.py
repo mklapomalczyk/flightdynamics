@@ -14,10 +14,21 @@ Tablica jest w pliku .npz (movable_nose.aero_table w YAML, domyslnie
 datcom_runs/<konfiguracja>/nose_increments.npz). SPOSOB JEJ WYZNACZENIA JEST
 OTWARTY — kazda metoda ma tylko wypelnic IncrementTable.
 
-GENERATORY TABLICY (opcjonalne, do wyboru / zastapienia)
---------------------------------------------------------
-  * placeholder_nose_table — teoria smuklego ciala + model "sam nos przy
-    lokalnym kacie alfa+delta". ZASTEPCZA, tylko do sprawdzenia lancucha.
+METODA UPROSZCZONA (etap przesiewowy, fidelity = screening_low)
+----------------------------------------------------------------
+  screening_nose_table(cfg, carryover=k) — model "sam nos przy lokalnym
+  kacie alfa+delta" (teoria smuklego ciala: CN = sin 2alfa, CP 0.466 L)
+  z PRZENOSZENIEM SILY NA KADLUB za przegubem:
+    k = 0 — sam nos: przyrost sily normalnej nosa dziala na ramieniu do
+            srodka masy (GORNE ograniczenie autorytetu),
+    k = 1 — teoria smuklego ciala dla kadluba o stalym przekroju za
+            przegubem: sila normalna calego kadluba zalezy tylko od kata
+            przy podstawie, wiec kadlub tuz za przegubem odbiera przyrost
+            sily nosa — zostaje para sil o ramieniu (przegub - CP nosa)
+            (DOLNE ograniczenie).
+  Rzeczywisty (lepki) przeplyw jest pomiedzy; k jest parametrem
+  niepewnosci (NOSE_PARAM_RANGES), ktory wyznaczy CFD. Pomija wiry z nosa
+  na statecznikach przy duzym alfa+delta.
   * NoseAloneLoadModel + build_nose_table — ten sam model "sam nos" z danymi
     z DATCOM dla samego nosa w sweepie alfa (run_control_datcom.py nose).
     DATCOM 97 nie opisuje nosa wygietego (przekroje kadluba zawsze na osi),
@@ -41,6 +52,9 @@ from .increment_table import IncrementTable, IncrementTableEffector, resolve_tab
 
 NOSE_KEYS = ("CN", "CA", "CM")
 NOSE_CHANNELS = ("d_pitch", "d_yaw")
+# Parametry niepewnosci metody uproszczonej: zakres i wartosc nominalna.
+NOSE_PARAM_RANGES = {"carryover": (0.0, 1.0)}
+NOSE_PARAM_NOMINAL = {"carryover": 0.5}
 
 
 @dataclass
@@ -168,8 +182,17 @@ class NoseAloneLoadModel:
 
 def generate_nose_increment_table(model: NoseAloneLoadModel, mach, alpha_deg, beta_deg,
                                   d_pitch_deg, d_yaw_deg, x_ref: float,
-                                  source: str = "") -> IncrementTable:
-    """IncrementTable (przyrost wzgledem nosa niewychylonego) z modelu obciazenia nosa."""
+                                  source: str = "", carryover: float = 0.0,
+                                  carryover_x: Optional[float] = None,
+                                  fidelity: str = "screening_low") -> IncrementTable:
+    """
+    IncrementTable (przyrost wzgledem nosa niewychylonego) z modelu obciazenia nosa.
+    carryover = k: kadlub za przegubem odbiera -k * (przyrost sily NORMALNEJ
+    nosa), przylozone w carryover_x (domyslnie przegub — teoria smuklego ciala).
+    """
+    kc = float(carryover)
+    xc = float(carryover_x if carryover_x is not None else model.hinge_x)
+    r_c = np.array([x_ref - xc, 0.0, 0.0])
     ax = {"mach": np.asarray(mach, float), "alpha": np.asarray(alpha_deg, float),
           "beta": np.asarray(beta_deg, float), "d_pitch": np.asarray(d_pitch_deg, float),
           "d_yaw": np.asarray(d_yaw_deg, float)}
@@ -184,19 +207,26 @@ def generate_nose_increment_table(model: NoseAloneLoadModel, mach, alpha_deg, be
                     for m, dy in enumerate(ax["d_yaw"]):
                         F1, M1 = model.load(M, a, b, dp, dy, x_ref)
                         dF, dM = F1 - F0, M1 - M0
+                        if kc != 0.0:
+                            Fr = -kc * np.array([0.0, dF[1], dF[2]])
+                            dF, dM = dF + Fr, dM + np.cross(r_c, Fr)
                         idx = (i, j, k, l, m)
                         out["CA"][idx], out["CY"][idx], out["CN"][idx] = -dF[0] / S, dF[1] / S, -dF[2] / S
                         out["CLL"][idx], out["CM"][idx], out["CLN"][idx] = (
                             dM[0] / (S * d), dM[1] / (S * d), dM[2] / (S * d))
     return IncrementTable(axes=ax, coeffs=out, S_ref=S, d_ref=d, x_ref=float(x_ref),
-                          source=source)
+                          source=source, fidelity=fidelity,
+                          params={"carryover": kc, "carryover_x": xc})
 
 
-def placeholder_nose_table(cfg, step_deg: float = 2.0, max_angle_deg: float = 10.0) -> IncrementTable:
+def screening_nose_table(cfg, carryover: float = NOSE_PARAM_NOMINAL["carryover"],
+                         step_deg: float = 2.0, max_angle_deg: float = 10.0,
+                         carryover_x: Optional[float] = None) -> IncrementTable:
     """
-    ZASTEPCZA tablica przyrostow nosa: teoria smuklego ciala (CN = sin 2alfa,
-    CP 0.466 L) + model "sam nos alfa+delta". Tylko do sprawdzenia lancucha
-    sterowania — NIE do analiz. Mach nie wplywa (2 punkty siatki).
+    Metoda uproszczona (fidelity = screening_low): teoria smuklego ciala
+    (CN = sin 2alfa, CP 0.466 L) + model "sam nos alfa+delta" + przenoszenie
+    sily na kadlub za przegubem (carryover = k, patrz opis modulu).
+    Mach nie wplywa (2 punkty siatki).
     """
     d = cfg.body.diameter
     L = cfg.body.nose.length
@@ -206,10 +236,19 @@ def placeholder_nose_table(cfg, step_deg: float = 2.0, max_angle_deg: float = 10
     ang = np.arange(-max_angle_deg, max_angle_deg + 1e-9, step_deg)
     dmax = mn.max_deflection_deg if mn else 10.0
     defl = np.arange(-dmax, dmax + 1e-9, step_deg)
+    if defl[-1] < dmax - 1e-9:
+        defl = np.append(np.insert(defl, 0, -dmax), dmax)
     machs = cfg.flight_conditions.mach
     return generate_nose_increment_table(
         model, [min(machs), max(machs)], ang, ang, defl, defl, x_ref=cfg.mass.xcg_ref,
-        source="PLACEHOLDER: teoria smuklego ciala + sam nos (alfa+delta) — NIE do analiz")
+        carryover=carryover, carryover_x=carryover_x,
+        source=f"UPROSZCZONA: smukle cialo + sam nos (alfa+delta), przenoszenie k={carryover:g}")
+
+
+def placeholder_nose_table(cfg, step_deg: float = 2.0, max_angle_deg: float = 10.0) -> IncrementTable:
+    """Zgodnosc wsteczna: metoda uproszczona z k = 0 (gorne ograniczenie)."""
+    return screening_nose_table(cfg, carryover=0.0, step_deg=step_deg,
+                                max_angle_deg=max_angle_deg)
 
 
 def movable_nose_effector(table: IncrementTable, geom, cfg) -> IncrementTableEffector:
@@ -238,7 +277,7 @@ def build_movable_nose_control(cfg, geom, commander, table: Optional[IncrementTa
             raise FileNotFoundError(
                 f"Brak tablicy przyrostow nosa: {path}\n"
                 f"Wypelnij IncrementTable wybrana metoda i zapisz (table.save(path)); do "
-                f"sprawdzenia lancucha: placeholder_nose_table(cfg).save(path).")
+                f"etapu przesiewowego: screening_nose_table(cfg, carryover=k).save(path).")
         table = IncrementTable.load(path)
     act = build_actuator_from_config(getattr(cfg, "actuator", None), n_channels=2)
     return ControlSystem(commander, act, [movable_nose_effector(table, geom, cfg)])

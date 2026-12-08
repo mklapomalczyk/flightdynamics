@@ -26,6 +26,21 @@ FORMAT TABLICY (IncrementTable)
   x_ref  : punkt odniesienia momentow [m od nosa]; efektor przenosi moment
            do biezacego srodka masy.
   source : opis metody (trafia do logow, zeby bylo wiadomo, skad dane).
+  fidelity : poziom wiarygodnosci metody (FIDELITY_LEVELS), uzywany przez
+           etap przesiewowy (control/screening.py) do automatycznego
+           kwalifikowania konfiguracji do CFD:
+             screening_low    — metoda uproszczona (inzynierska) z parametrami
+                                niepewnosci; zawsze kwalifikuje do CFD,
+             screening_datcom — DATCOM w zakresie waznosci metody,
+             cfd, experiment  — dane wysokiej wiernosci.
+  params : parametry metody (np. parametry niepewnosci), zapisywane z tablica.
+
+TABLICA PANELU (PanelIncrementEffector)
+---------------------------------------
+Dla N identycznych paneli rozmieszczonych po obwodzie (np. hamulce) tablica
+opisuje JEDEN panel w polozeniu referencyjnym (na gorze, PHI = 0); osie
+alpha/beta sa w ukladzie panelu. Efektor obraca stan lotu do ukladu kazdego
+panelu, sumuje obciazenia i obraca je z powrotem (superpozycja paneli).
 
 KONWENCJA (DATCOM, uklad ciala X-przod, Y-prawo, Z-dol)
 -------------------------------------------------------
@@ -50,6 +65,7 @@ from .types import ControlWrench, FlightState
 
 COEFF_KEYS = ("CN", "CY", "CA", "CM", "CLN", "CLL")
 STATE_AXES = ("mach", "alpha", "beta")
+FIDELITY_LEVELS = ("screening_low", "screening_datcom", "cfd", "experiment", "unspecified")
 
 
 @dataclass
@@ -60,9 +76,14 @@ class IncrementTable:
     d_ref:  float
     x_ref:  float
     source: str = ""
+    fidelity: str = "unspecified"
+    params: Dict[str, float] = field(default_factory=dict)
     _ip: Optional[dict] = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
+        if self.fidelity not in FIDELITY_LEVELS:
+            raise ValueError(f"IncrementTable: fidelity '{self.fidelity}' spoza {FIDELITY_LEVELS}")
+        self.params = {k: float(v) for k, v in dict(self.params).items()}
         self.axes = {k: np.asarray(v, float) for k, v in self.axes.items()}
         self.coeffs = {k: np.asarray(v, float) for k, v in self.coeffs.items()}
         shape = tuple(len(g) for g in self.axes.values())
@@ -116,7 +137,8 @@ class IncrementTable:
         path.parent.mkdir(parents=True, exist_ok=True)
         meta = {"axes": list(self.axes.keys()), "coeffs": list(self.coeffs.keys()),
                 "S_ref": self.S_ref, "d_ref": self.d_ref, "x_ref": self.x_ref,
-                "source": self.source, "format": "flightsim.increment_table.v1"}
+                "source": self.source, "fidelity": self.fidelity, "params": self.params,
+                "format": "flightsim.increment_table.v1"}
         arrays = {f"axis__{k}": v for k, v in self.axes.items()}
         arrays.update({f"coeff__{k}": v for k, v in self.coeffs.items()})
         np.savez_compressed(path, meta=json.dumps(meta), **arrays)
@@ -130,7 +152,9 @@ class IncrementTable:
             coeffs = {k: z[f"coeff__{k}"] for k in meta["coeffs"]}
         return cls(axes=axes, coeffs=coeffs, S_ref=float(meta["S_ref"]),
                    d_ref=float(meta["d_ref"]), x_ref=float(meta["x_ref"]),
-                   source=str(meta.get("source", "")))
+                   source=str(meta.get("source", "")),
+                   fidelity=str(meta.get("fidelity", "unspecified")),
+                   params=dict(meta.get("params", {})))
 
 
 # ---------------------------------------------------------------------------
@@ -201,6 +225,100 @@ class IncrementTableEffector(Effector):
         qSd = qS * self.d_ref
         F = np.array([-c["CA"] * qS, c["CY"] * qS, -c["CN"] * qS])
         M = np.array([c["CLL"] * qSd, c["CM"] * qSd, c["CLN"] * qSd])
+        xcg = fs.xcg if fs.xcg > 0.0 else self.xcg_default
+        M = M + np.cross(np.array([xcg - self.table.x_ref, 0.0, 0.0]), F)
+        diag.update({"M_ctrl": float(M[1]), "M_ctrl_yaw": float(M[2]),
+                     "M_ctrl_roll": float(M[0]), "F_ctrl_x": float(F[0])})
+        return ControlWrench(F=F, M=M, diag=diag)
+
+
+def rot_x(phi_rad: float) -> np.ndarray:
+    """Obrot wokol osi X o PHI (PHI od gory, zgodnie z ruchem wskazowek zegara
+    patrzac od tylu): wektor w ukladzie panelu (panel na gorze) -> uklad ciala."""
+    c, s = np.cos(phi_rad), np.sin(phi_rad)
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])
+
+
+def body_velocity_dir(alpha_rad: float, beta_rad: float) -> np.ndarray:
+    """Kierunek predkosci w ukladzie ciala (X przod, Y prawo, Z dol)."""
+    return np.array([np.cos(beta_rad) * np.cos(alpha_rad), np.sin(beta_rad),
+                     np.cos(beta_rad) * np.sin(alpha_rad)])
+
+
+class PanelIncrementEffector(Effector):
+    """
+    N paneli z JEDNA tablica panelu referencyjnego (PHI = 0, na gorze).
+
+    panel_angles_deg : PHI kazdego panelu [deg] (od gory, zgodnie z ruchem
+                       wskazowek zegara patrzac od tylu — jak PHIF w DATCOM).
+    channels         : kanaly komendy (u[i] = channels[i]).
+    mixer            : macierz (n_paneli x n_kanalow): wychylenie panelu =
+                       mixer @ u, potem przyciecie do panel_limits.
+    panel_axis       : nazwa osi wychylenia w tablicy (np. "brake").
+    Pomija interferencje miedzy panelami (superpozycja) — swiadome
+    uproszczenie etapu przesiewowego.
+    """
+
+    def __init__(self, table: IncrementTable, S_ref: float, d_ref: float,
+                 panel_angles_deg: Sequence[float], channels: Sequence[str],
+                 mixer, panel_limits: Tuple[float, float], panel_axis: str = "brake",
+                 channel_limits: Optional[Dict[str, Tuple[float, float]]] = None,
+                 xcg_default: float = 0.0, name: str = "panel_effector"):
+        if abs(d_ref - table.d_ref) > 0.05 * d_ref or abs(S_ref - table.S_ref) > 0.05 * S_ref:
+            raise ValueError(f"{name}: normalizacja tablicy (S_ref={table.S_ref}, d_ref="
+                             f"{table.d_ref}) inna niz modelu (S_ref={S_ref}, d_ref={d_ref})")
+        unknown = [a for a in table.axis_names if a not in STATE_AXES and a != panel_axis]
+        if unknown or panel_axis not in table.axis_names:
+            raise ValueError(f"{name}: tablica panelu musi miec os '{panel_axis}' i osie stanu "
+                             f"{STATE_AXES} (nadmiarowe: {unknown})")
+        self.table, self.S_ref, self.d_ref = table, float(S_ref), float(d_ref)
+        self.phi = np.radians(np.asarray(panel_angles_deg, float))
+        self.R = [rot_x(p) for p in self.phi]
+        self.channels = tuple(channels)
+        self.mixer = np.asarray(mixer, float).reshape(len(self.phi), len(self.channels))
+        self.panel_limits = (float(panel_limits[0]), float(panel_limits[1]))
+        self.panel_axis = panel_axis
+        self.channel_limits = dict(channel_limits or {})
+        self.xcg_default = float(xcg_default)
+        self.name = name
+
+    def commands(self, u: np.ndarray) -> Dict[str, float]:
+        u = np.asarray(u, float)
+        return {ch: float(np.clip(u[i] if u.size > i else 0.0,
+                                  *self.channel_limits.get(ch, (-np.inf, np.inf))))
+                for i, ch in enumerate(self.channels)}
+
+    def panel_deflections(self, u: np.ndarray) -> np.ndarray:
+        c = self.commands(u)
+        v = np.array([c[ch] for ch in self.channels])
+        return np.clip(self.mixer @ v, *self.panel_limits)
+
+    def panel_coeffs(self, fs: FlightState, R: np.ndarray, delta: float) -> Dict[str, float]:
+        """Przyrost wspolczynnikow panelu w JEGO ukladzie (wzgledem delta = 0)."""
+        vP = R.T @ body_velocity_dir(fs.alpha, fs.beta)
+        vals = {"mach": fs.mach, "alpha": float(np.degrees(np.arctan2(vP[2], vP[0]))),
+                "beta": float(np.degrees(np.arcsin(np.clip(vP[1], -1.0, 1.0))))}
+        c = self.table.lookup({**vals, self.panel_axis: delta})
+        c0 = self.table.lookup({**vals, self.panel_axis: 0.0})
+        return {k: c[k] - c0[k] for k in COEFF_KEYS}
+
+    def wrench(self, u: np.ndarray, fs: FlightState) -> ControlWrench:
+        cmd = self.commands(u)
+        dl = self.panel_deflections(u)
+        diag = {f"{ch}_act": v for ch, v in cmd.items()}
+        diag.update({f"{self.panel_axis}_{i + 1}_act": float(d) for i, d in enumerate(dl)})
+        if fs.q_dyn <= 0.0:
+            return ControlWrench(diag=diag)
+        qS = fs.q_dyn * self.S_ref
+        qSd = qS * self.d_ref
+        F = np.zeros(3)
+        M = np.zeros(3)
+        for R, d in zip(self.R, dl):
+            if d == 0.0:
+                continue
+            c = self.panel_coeffs(fs, R, float(d))
+            F += R @ np.array([-c["CA"] * qS, c["CY"] * qS, -c["CN"] * qS])
+            M += R @ np.array([c["CLL"] * qSd, c["CM"] * qSd, c["CLN"] * qSd])
         xcg = fs.xcg if fs.xcg > 0.0 else self.xcg_default
         M = M + np.cross(np.array([xcg - self.table.x_ref, 0.0, 0.0]), F)
         diag.update({"M_ctrl": float(M[1]), "M_ctrl_yaw": float(M[2]),

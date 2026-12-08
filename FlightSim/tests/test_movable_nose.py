@@ -14,6 +14,9 @@ Ruchomy nos (control_type: movable_nose) — przegub dwuosiowy na podstawie nosa
      ramie momentu = (xcg - przegub) + (przegub - CP nosa), zgodnosc z
      generatorem w wezle siatki (alfa+delta), limit stozkowy, przeniesienie
      momentu do srodka masy; tablica zastepcza i ladowanie z pliku .npz.
+  C2) Metoda uproszczona z przenoszeniem sily na kadlub (carryover k):
+     k = 0 — gorne ograniczenie (sam nos), k = 1 — teoria smuklego ciala
+     (sila netto 0, czysta para niezalezna od xcg), k = 0.5 — pomiedzy.
   D) W modelu 6DOF: skok d_pitch daje dodatnie q (nos w gore), d_yaw dodatnie r.
   E) Gdy jest datcom_nose.out: fizyczna spojnosc tablicy z DATCOM.
 
@@ -37,7 +40,7 @@ from control.increment_table import IncrementTable
 from control.movable_nose import (NoseAloneLoadModel, build_movable_nose_control,
                                   build_nose_table, generate_nose_increment_table,
                                   movable_nose_effector, placeholder_nose_table,
-                                  slender_body_nose_table)
+                                  screening_nose_table, slender_body_nose_table)
 from control.types import FlightState
 from datcom_io.config_reader import load_config
 from datcom_io.missile_datcom_generator import generate_nose_alone_input
@@ -169,9 +172,9 @@ check("normalizacja tablicy != modelu (np. LREF 1.285) -> ValueError", bad)
 
 with redirect_stdout(io.StringIO()):
     TP = placeholder_nose_table(cfg)
-check("tablica zastepcza: oznaczona PLACEHOLDER, osie nosa, x_ref = xcg_ref",
-      "PLACEHOLDER" in TP.source and TP.axis_names == T.axis_names
-      and abs(TP.x_ref - cfg.mass.xcg_ref) < 1e-12)
+check("placeholder = metoda uproszczona z k = 0: screening_low, osie nosa, x_ref = xcg_ref",
+      TP.fidelity == "screening_low" and TP.params["carryover"] == 0.0
+      and TP.axis_names == T.axis_names and abs(TP.x_ref - cfg.mass.xcg_ref) < 1e-12)
 cfg.movable_nose.aero_table = str(TMP / "brak_tablicy_nosa.npz")
 try:
     build_movable_nose_control(cfg, GEOMT, None)
@@ -187,6 +190,28 @@ wf = csf.effectors[0].wrench(np.array([5.0, 0.0]), fs())
 check("tablica z pliku .npz (aero_table w YAML) daje ten sam wrench",
       np.allclose(wf.F, wp.F) and np.allclose(wf.M, wp.M))
 cfg.movable_nose.aero_table = None
+
+# ---------------------------------------------------------------------------
+print("\nC2. Przenoszenie sily na kadlub (carryover)")
+WK = {}
+for kc in (0.0, 0.5, 1.0):
+    with redirect_stdout(io.StringIO()):
+        Ek = movable_nose_effector(screening_nose_table(cfg, carryover=kc, step_deg=5.0), GEOMT, cfg)
+    WK[kc] = (Ek.wrench(np.array([5.0, 0.0]), fs()), Ek.wrench(np.array([5.0, 0.0]), fs(xcg=0.81)))
+w_0, w_1, w_h = WK[0.0][0], WK[1.0][0], WK[0.5][0]
+check("k = 1: sila normalna netto = 0 (teoria smuklego ciala)", abs(w_1.F[2]) < 1e-9,
+      f"({w_1.F[2]:.2e} N)")
+check("k = 1: czysta para — moment niezalezny od xcg",
+      abs(WK[1.0][1].M[1] - w_1.M[1]) < 1e-9 and w_1.M[1] > 0)
+arm_couple = w_1.M[1] / -w_0.F[2]
+# Ramie ~ (przegub - CP nosa); obrocona sila osiowa nosa (CA*delta) dodaje
+# wlasny moment, stad kilka procent wiecej niz z samej geometrii.
+check("k = 1: ramie pary ~ przegub - CP nosa (+-10%)",
+      abs(arm_couple / (0.225 - 0.466 * 0.225) - 1.0) < 0.10, f"({arm_couple:.4f} m)")
+check("k = 0.5: sila i moment w polowie miedzy ograniczeniami",
+      abs(w_h.F[2] - 0.5 * w_0.F[2]) < 1e-9 and abs(w_h.M[1] - 0.5 * (w_0.M[1] + w_1.M[1])) < 1e-9)
+check("autorytet: k = 0 (gorne) > k = 1 (dolne), stosunek ~ 4.8 przy xcg 0.71",
+      w_0.M[1] / w_1.M[1] > 4.0, f"({w_0.M[1]:.3f} / {w_1.M[1]:.3f} N*m)")
 
 # ---------------------------------------------------------------------------
 print("\nD. W modelu 6DOF")

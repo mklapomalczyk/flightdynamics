@@ -174,7 +174,8 @@ class ReactionJetsConfig:
 AERO_SURFACE_CONTROL_TYPES = ("canards", "tail", "wing")
 # canard_pair — dual-spin: para canardow na glowicy obracanej silnikiem w lozysku
 # movable_nose — ruchomy nos (przegub na podstawie nosa, wychylenie pitch/yaw)
-# aerobrakes   — hamulce aerodynamiczne (wysuwane symetrycznie, kanal brake)
+# aerobrakes   — hamulce aerodynamiczne (panele wysuwane niezaleznie: opor
+#                wspolny + moment z niesymetrii wysuniecia)
 CONTROL_TYPES = ("none", "canards", "tail", "wing", "reaction_jets", "canard_pair",
                  "movable_nose", "aerobrakes")
 
@@ -182,17 +183,30 @@ CONTROL_TYPES = ("none", "canards", "tail", "wing", "reaction_jets", "canard_pai
 @dataclass
 class AerobrakesConfig:
     """
-    Hamulce aerodynamiczne (control_type: aerobrakes): panele wysuwane
-    symetrycznie, kanal komendy "brake" = kat wysuniecia [deg], 0 = schowane.
-    Wspolczynniki z tablicy przyrostow (control/increment_table.py), plik
-    aero_table (domyslnie datcom_runs/<konfiguracja>/aerobrake_increments.npz).
-    Pola geometryczne sluza tablicy ZASTEPCZEJ (placeholder) i opisowi.
+    Hamulce aerodynamiczne (control_type: aerobrakes): n paneli na obwodzie,
+    kazdy wysuwany niezaleznie o kat 0..max_deployment_deg (0 = schowany).
+    Opor wspolny hamuje, NIESYMETRIA wysuniecia daje moment pochylajacy /
+    odchylajacy (opor na ramieniu promieniowym). Wspolczynniki z tablicy
+    JEDNEGO panelu (control/increment_table.py: PanelIncrementEffector),
+    plik aero_table (domyslnie datcom_runs/<konf>/aerobrake_panel.npz).
+
+    command_mode:
+      mixed     — kanaly (d_pitch, d_yaw, brake): wychylenie panelu i =
+                  brake + d_pitch*cos(PHI_i) + d_yaw*sin(PHI_i), przyciete do
+                  0..max (d_pitch > 0 wysuwa panel gorny -> nos w gore);
+                  kolejnosc jak standardowe kanaly (d_pitch, d_yaw, d_roll),
+                  trzeci kanal = opor wspolny,
+      per_panel — kanaly brake_1..brake_n (panel i na PHI_i).
     """
-    position_x:         float                 # polozenie hamulcow od nosa [m]
+    position_x:         float                 # srodek panelu od nosa [m]
     n_panels:           int   = 4
-    panel_area:         float = 0.0015        # pole panelu w pelni wysunietego [m^2]
+    panel_area:         float = 0.0015        # pole panelu [m^2]
+    panel_length:       float = 0.05          # dlugosc panelu (od zawiasu) [m]
     max_deployment_deg: float = 90.0          # pelne wysuniecie [deg]
-    cd_plate:           float = 1.2           # Cd plyty — tylko dla tablicy zastepczej
+    cd_plate:           float = 1.2           # Cd plyty (metoda uproszczona)
+    roll_offset_deg:    float = 0.0           # PHI panelu 1 (od gory, zgodnie z zegarem od tylu)
+    hinge:              str   = "front"       # front: tylna krawedz na zewnatrz; rear: przednia
+    command_mode:       str   = "mixed"       # mixed | per_panel
     aero_table:         Optional[str] = None  # sciezka .npz (wzgledem FlightSim)
 
 
@@ -556,8 +570,20 @@ def load_config(yaml_path: Path) -> RocketConfig:
             panel_area         = float(ab_data.get("panel_area", 0.0015)),
             max_deployment_deg = float(ab_data.get("max_deployment_deg", 90.0)),
             cd_plate           = float(ab_data.get("cd_plate", 1.2)),
+            panel_length       = float(ab_data.get("panel_length", 0.05)),
+            roll_offset_deg    = float(ab_data.get("roll_offset_deg", 0.0)),
+            hinge              = str(ab_data.get("hinge", "front")),
+            command_mode       = str(ab_data.get("command_mode", "mixed")),
             aero_table         = ab_data.get("aero_table", None),
         )
+        if aerobrakes.n_panels < 1 or aerobrakes.panel_area <= 0.0 or aerobrakes.panel_length <= 0.0:
+            raise ValueError(f"{yaml_path.name}: aerobrakes: n_panels >= 1, panel_area > 0 "
+                             f"i panel_length > 0")
+        if aerobrakes.hinge not in ("front", "rear"):
+            raise ValueError(f"{yaml_path.name}: aerobrakes.hinge musi byc 'front' albo 'rear'")
+        if aerobrakes.command_mode not in ("mixed", "per_panel"):
+            raise ValueError(f"{yaml_path.name}: aerobrakes.command_mode musi byc "
+                             f"'mixed' albo 'per_panel'")
         if not (0.0 < aerobrakes.position_x < body.length):
             raise ValueError(f"{yaml_path.name}: aerobrakes.position_x={aerobrakes.position_x} "
                              f"poza kadlubem (0..{body.length} m)")

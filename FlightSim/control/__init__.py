@@ -32,13 +32,15 @@ from .jets import (JetCommander, JetEvent, JetPulseRequest, JetTickContext,
                    build_reaction_jet_system)
 from .derivatives import ControlDerivTable, PANEL_PATTERNS, fit_derivative_from_sweep
 from .system import ControlSystem, build_actuator_from_config
-from .increment_table import IncrementTable, IncrementTableEffector
+from .increment_table import IncrementTable, IncrementTableEffector, PanelIncrementEffector
 from .movable_nose import (NoseAeroTable, NoseAloneLoadModel, build_movable_nose_control,
                            build_nose_table, generate_nose_increment_table,
                            movable_nose_effector, placeholder_nose_table,
+                           screening_nose_table, NOSE_PARAM_NOMINAL, NOSE_PARAM_RANGES,
                            slender_body_nose_table)
-from .aerobrakes import (aerobrake_effector, build_aerobrakes_control,
-                         placeholder_aerobrake_table)
+from .aerobrakes import (AEROBRAKE_PARAM_NOMINAL, AEROBRAKE_PARAM_RANGES, AerobrakePanelModel,
+                         aerobrake_effector, build_aerobrakes_control,
+                         screening_aerobrake_table)
 from .canard_pair import (BearingMotorEffector, CanardPairEffector,
                           ForceDirectionCommander, PairAeroTable,
                           build_canard_pair_control, build_pair_table)
@@ -58,7 +60,9 @@ __all__ = [
     "NoseAeroTable", "NoseAloneLoadModel", "build_movable_nose_control",
     "build_nose_table", "generate_nose_increment_table", "movable_nose_effector",
     "placeholder_nose_table", "slender_body_nose_table",
-    "aerobrake_effector", "build_aerobrakes_control", "placeholder_aerobrake_table",
+    "AEROBRAKE_PARAM_NOMINAL", "AEROBRAKE_PARAM_RANGES", "AerobrakePanelModel",
+    "aerobrake_effector", "build_aerobrakes_control", "screening_aerobrake_table",
+    "NOSE_PARAM_NOMINAL", "NOSE_PARAM_RANGES", "screening_nose_table", "PanelIncrementEffector",
     "CanardPairEffector", "PairAeroTable", "build_pair_table",
     "BearingMotorEffector", "ForceDirectionCommander", "build_canard_pair_control",
 ]

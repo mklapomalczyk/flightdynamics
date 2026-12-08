@@ -1,12 +1,12 @@
 # configurations/rocket_70mm_aerobrakes.yaml
 # ===========================================
-# Hamulce aerodynamiczne (control_type: aerobrakes): panele wysuwane
-# symetrycznie, kanal "brake" = kat wysuniecia [deg] (0 = schowane).
-# Kadlub, stateczniki i masy jak rocket_70mm_baseline (pasywna aero ta sama).
+# Hamulce aerodynamiczne (control_type: aerobrakes): 4 panele wysuwane
+# niezaleznie. Opor wspolny hamuje, niesymetria wysuniecia daje moment
+# pochylajacy/odchylajacy. Kadlub, stateczniki i masy jak rocket_70mm_baseline.
 #
-# Wspolczynniki: tablica przyrostow (control/increment_table.py, plik .npz).
-# SPOSOB WYZNACZENIA TABLICY JEST OTWARTY; do sprawdzenia lancucha jest
-# tablica zastepcza: control.aerobrakes.placeholder_aerobrake_table(cfg).
+# Wspolczynniki: tablica JEDNEGO panelu (control/increment_table.py, .npz).
+# Etap przesiewowy: metoda uproszczona control.aerobrakes.screening_aerobrake_table
+# (fidelity screening_low, parametry niepewnosci AEROBRAKE_PARAM_RANGES).
 
 name: rocket_70mm_aerobrakes
 
@@ -17,8 +17,12 @@ aerobrakes:
   n_panels:           4
   panel_area:         0.0015     # [PROJ][SZAC] pole panelu w pelni wysunietego [m^2]
   max_deployment_deg: 90.0       # [PROJ] pelne wysuniecie [deg]
-  cd_plate:           1.2        # Cd plyty — tylko dla tablicy zastepczej
-  # aero_table: datcom_runs/rocket_70mm_aerobrakes/aerobrake_increments.npz   # domyslnie
+  panel_length:       0.050      # [PROJ] dlugosc panelu od zawiasu [m] (szerokosc = pole/dlugosc)
+  cd_plate:           1.2        # [SZAC] Cd plyty — metoda uproszczona
+  roll_offset_deg:    0.0        # [PROJ] PHI panelu 1; 0 = panele w linii statecznikow (najwieksze zacienienie)
+  hinge:              front      # [PROJ] front: tylna krawedz wychodzi na zewnatrz; rear: przednia
+  command_mode:       mixed      # mixed: (d_pitch, d_yaw, brake) | per_panel: brake_1..brake_4
+  # aero_table: datcom_runs/rocket_70mm_aerobrakes/aerobrake_panel.npz   # domyslnie
 
 # Naped hamulcow (kanal brake): serwo 2. rzedu z limitem predkosci wysuwania.
 actuator:

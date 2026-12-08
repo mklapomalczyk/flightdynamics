@@ -7,7 +7,10 @@
 # SZKIELET: komenda (d_pitch, d_yaw) -> tablica przyrostow (IncrementTable,
 # plik .npz, control/increment_table.py) -> sily i momenty -> model 6DOF.
 # SPOSOB WYZNACZENIA TABLICY JEST OTWARTY. Do sprawdzenia lancucha jest
-# tablica zastepcza: control.movable_nose.placeholder_nose_table(cfg).
+# metoda uproszczona etapu przesiewowego (fidelity screening_low):
+# control.movable_nose.screening_nose_table(cfg, carryover=k), k = 0..1
+# (0 = sam nos, gorne ograniczenie; 1 = teoria smuklego ciala, dolne);
+# pasmo i wybor do CFD: python run_screening.py.
 # Jedna z mozliwych metod (generator w control/movable_nose.py):
 # Wspolczynniki nosa: DATCOM dla SAMEGO nosa w sweepie kata natarcia
 # (DATCOM 97 nie opisuje nosa wygietego — przekroje kadluba zawsze na osi):
