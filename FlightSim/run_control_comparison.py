@@ -341,7 +341,9 @@ def test2_task(args):
         top = run_one(system, n_max, "pulses")
         if top["dpsi"] < tgt:
             return dict(system=system, variant=str(variant), reachable=False, T=np.nan,
-                        dpsi_at_max=top["dpsi"], note=f"{n_max} impulsow daje {top['dpsi']:.2f} deg")
+                        dpsi_at_max=top["dpsi"],
+                        note=f"wszystkie uzyteczne silniki ({top['n_fired']} z {n_max}) daja "
+                             f"{top['dpsi']:.2f} deg")
         lo, hi, best = 0, n_max, top
         while hi - lo > 1:
             mid = (lo + hi) // 2
@@ -492,15 +494,16 @@ def plot_test2(rows, out):
     fig, ax = plt.subplots(figsize=(9, 4.8))
     for i, r in enumerate(nominal):
         s = r["system"]
+        sub = [x["T"] for x in rows if x["system"] == s and np.isfinite(x["T"])]
+        x_lab = max([r["T"]] + sub) if r["reachable"] else 0.0
         if r["reachable"]:
             ax.barh(i, r["T"], color="#257de0", height=0.6)
-            ax.text(r["T"] * 1.08, i, f"{r['T']:.3f} s", va="center", fontsize=8)
+            ax.text(x_lab * 1.08, i, f"{r['T']:.3f} s", va="center", fontsize=8)
         else:
             ax.barh(i, SC["T_max"], color="0.9", hatch="//", edgecolor="0.6", height=0.6)
             ax.text(SC["T_max"] * 1.08 if SC["T_max"] > 0 else 0, i,
                     f"nieosiagalne ({r['dpsi_at_max']:.2f} deg w {SC['T_max']:g} s)",
                     va="center", fontsize=8)
-        sub = [x["T"] for x in rows if x["system"] == s and np.isfinite(x["T"])]
         if s in ("movable_nose", "aerobrakes") and len(sub) > 1:
             ax.plot([min(sub), max(sub)], [i, i], color="k", lw=2)
     ax.set_yticks(range(len(nominal)))
